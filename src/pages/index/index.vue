@@ -139,6 +139,7 @@ const visibleProtocols = computed(() => {
     item.id === 'auto' ? { ...item, label: '自动识别 · ' + label } : item)
 })
 const protocolLabel = computed(() => visibleProtocols.value.find(item => item.id === form.protocol)?.label)
+const protocolIndex = computed(() => Math.max(0, visibleProtocols.value.findIndex(item => item.id === form.protocol)))
 const diag = ref<{ title: string; detail: string }[]>([])
 
 function supports(key: Key) { return state.value === 'connected' && capabilities.value.keys.includes(key) }
@@ -186,6 +187,10 @@ function selectProtocol(protocol: ProtocolChoice) {
   form.protocol = protocol
   choosingProtocol.value = false
   error.value = ''
+}
+function selectPickerProtocol(event: { detail: { value: string | number } }) {
+  const protocol = visibleProtocols.value[Number(event.detail.value)]
+  if (!submitting.value && protocol) selectProtocol(protocol.id)
 }
 function selectBrand(brand: Brand) {
   if (submitting.value || form.brand === brand) return
@@ -596,7 +601,8 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
         </template>
       </view>
 
-      <view v-if="panel" class="modal-overlay" @click.self="close">
+      <view v-if="panel" class="modal-overlay">
+        <view class="modal-backdrop" aria-hidden="true" @click="close" />
         <view class="modal card" role="dialog" :aria-label="formTitles[panel]">
           <view class="card-heading modal-head"><text class="card-title">{{ panel === 'manual' && selected ? '编辑电视' : formTitles[panel] }}</text><button role="button" tabindex="0" class="icon-button" aria-label="关闭" @click="close"><Icon name="close" :size="21" /></button></view>
 
@@ -605,8 +611,8 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
             <view v-if="!selected" class="field">
               <text>电视品牌</text>
               <view class="brand-choices">
-                <button v-for="[brand, profile] in brandChoices" :key="brand" role="button" tabindex="0" class="protocol-choice"
-                  :class="{ chosen: brand === form.brand }" :aria-pressed="brand === form.brand"
+                <button v-for="[brand, profile] in brandChoices" :key="brand" role="button" tabindex="0" class="protocol-choice brand-choice"
+                  :class="{ chosen: brand === form.brand, 'brand-other': brand === 'any' }" :aria-pressed="brand === form.brand"
                   :disabled="submitting" @click="selectBrand(brand)">{{ profile.label }}</button>
               </view>
             </view>
@@ -614,6 +620,13 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
             <view class="field"><text>电视 IP 地址</text><input id="device-ip" v-model="form.ip" placeholder="192.168.1.20" maxlength="15" /></view>
             <view class="field">
               <text>控制协议</text>
+              <!-- #ifdef MP-WEIXIN -->
+              <picker mode="selector" :range="visibleProtocols" range-key="label" :value="protocolIndex"
+                :disabled="submitting" @change="selectPickerProtocol">
+                <view class="picker"><text>{{ protocolLabel }}</text><Icon name="down" :size="17" /></view>
+              </picker>
+              <!-- #endif -->
+              <!-- #ifndef MP-WEIXIN -->
               <button role="button" tabindex="0" class="picker" :aria-expanded="choosingProtocol" :disabled="submitting" @click="choosingProtocol = !choosingProtocol">
                 {{ protocolLabel }}<Icon name="down" :size="17" />
               </button>
@@ -622,6 +635,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
                   :class="{ chosen: item.id === form.protocol }" :aria-pressed="item.id === form.protocol" :disabled="submitting"
                   @click="selectProtocol(item.id)">{{ item.label }}</button>
               </view>
+              <!-- #endif -->
               <text class="muted">{{ choice.mode }}</text>
               <text v-if="brandProfile.hint" class="muted">{{ brandProfile.hint }}</text>
             </view>

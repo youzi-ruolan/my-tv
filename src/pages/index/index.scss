@@ -151,15 +151,17 @@
 .theme-options { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 7px; }
 .theme-options .chosen { background: var(--selected); border-color: var(--outline); }
 .version { display: block; margin-top: 13px; }
-.modal-overlay { position: fixed; inset: 0; z-index: 90; background: rgba(8, 23, 15, .45); display: flex; align-items: center; justify-content: center; padding: 20px; }
-.modal { display: flex; flex-direction: column; width: 100%; max-width: 475px; max-height: 89vh; overflow-y: auto; }
+.modal-overlay { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 20px; }
+.modal-backdrop { position: absolute; inset: 0; background: rgba(8, 23, 15, .45); }
+.modal { position: relative; display: flex; flex-direction: column; width: 100%; max-width: 475px; max-height: 89vh; overflow-y: auto; }
 .modal-head { margin-bottom: 8px; }
 .field { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 2px; font-size: 14px; font-weight: 620; }
 .field input, .picker { display: flex; align-items: center; padding: 0 11px; width: 100%; height: 46px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; font-size: 15px; }
 .picker { justify-content: space-between; }
 .protocol-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .brand-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.brand-choices .protocol-choice { text-align: center; }
+.brand-choices .brand-choice { display: flex; align-items: center; justify-content: center; min-height: 44px; text-align: center; }
+.brand-other { grid-column: span 2; }
 .protocol-choice { min-height: 42px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--text); font-size: 13px; text-align: left; line-height: 1.35; }
 .protocol-choice.chosen { border-color: var(--outline); background: var(--selected); color: var(--accent); }
 .form-error { display: block; color: var(--danger); margin-top: 10px; font-size: 14px; }
