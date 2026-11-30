@@ -1,0 +1,134 @@
+import { deviceId, isLanIP, protocols, type Device } from '../../packages/protocol-core'
+import { ssdpProtocol, ssdpQuery, ssdpTargets } from '../../packages/protocol-core/ssdp'
+import { TvError, type Http } from '../../packages/protocol-core/http'
+
+export const iosLocalNetworkHint = 'iPhone：打开「设置 → 隐私与安全性 → 本地网络」，允许微信访问，然后回到小程序。'
+
+export function isIOS() {
+  let platform = ''
+  // #ifdef MP-WEIXIN
+  try { platform = wx.getDeviceInfo?.().platform || '' } catch { /* Older WeChat runtime. */ }
+  // #endif
+  return platform === 'ios'
+}
+
+export function lanRequestError(reason: string, fallback: string) {
+  const cause = (reason || '').toLowerCase()
+  if (/permission|authorize|denied|prohibit|operation not permitted/.test(cause)) {
+    return new TvError(isIOS() ? iosLocalNetworkHint : '请允许微信访问局域网，再重试。', 'auth')
+  }
+  if (/domain|url not in/.test(cause)) {
+    return new TvError('微信拒绝了这个局域网地址。请确认手机和设备在同一 Wi-Fi，并使用局域网 IPv4。', 'auth')
+  }
+  return new TvError(fallback + (isIOS() ? ' ' + iosLocalNetworkHint : ''), 'network')
+}
+
+export const http: Http = (url, options) => new Promise((resolve, reject) => {
+  uni.request({
+    url, method: options?.method || 'GET', data: options?.body,
+    header: options?.headers, timeout: 3200, dataType: 'text', responseType: 'text',
+    success: response => resolve({ status: response.statusCode, text: typeof response.data === 'string' ? response.data : JSON.stringify(response.data ?? '') }),
+    fail: result => reject(lanRequestError(result.errMsg, '未收到响应，请确认设备已开机、地址正确，并连接同一 Wi-Fi。')),
+  })
+})
+
+export function networkInfo() {
+  return new Promise<{ network: string; ip?: string }>(resolve => {
+    uni.getNetworkType({
+      success: ({ networkType }) => {
+        // #ifdef MP-WEIXIN
+        if (typeof wx.getLocalIPAddress === 'function') {
+          wx.getLocalIPAddress({
+            success: ({ localip }) => resolve({ network: networkType, ip: localip }),
+            fail: () => resolve({ network: networkType }),
+          })
+          return
+        }
+        // #endif
+        resolve({ network: networkType })
+      },
+      fail: () => resolve({ network: 'unknown' }),
+    })
+  })
+}
+
+export function networkAPIs(): string[] {
+  // #ifdef MP-WEIXIN
+  return ['request', 'createTCPSocket', 'createUDPSocket', 'connectSocket', 'startLocalServiceDiscovery', 'getLocalIPAddress']
+    .filter(api => typeof (wx as unknown as Record<string, unknown>)[api] === 'function')
+  // #endif
+  // #ifndef MP-WEIXIN
+  return ['浏览器 HTTP（受目标设备跨域策略限制）']
+  // #endif
+}
+export function discover(
+  found: (device: Device) => void,
+  gateway: (ip: string, port: number) => void,
+  finished: (notice?: string) => void,
+) {
+  // #ifdef MP-WEIXIN
+  const serviceTypes = ['_androidtvremote2._tcp.', '_uniremote._tcp.']
+  let mdns = false
+  let stopped = false
+  let socket: WechatMiniprogram.UDPSocket | undefined
+  const onFound: WechatMiniprogram.OnLocalServiceFoundCallback = ({ ip, port, serviceName, serviceType }) => {
+    if (stopped || !ip || !isLanIP(ip)) return
+    if (serviceType.startsWith('_uniremote.')) {
+      if (port) gateway(ip, port)
+      return
+    }
+    if (port === 6466) found({ id: deviceId(ip, 'android'), protocol: 'android', ip, name: serviceName.replace(/\.$/, '') || 'Android TV' })
+  }
+  const stop = (notice?: string) => {
+    if (stopped) return
+    stopped = true
+    clearTimeout(timer)
+    socket?.close()
+    if (mdns) {
+      wx.offLocalServiceFound(onFound)
+      wx.stopLocalServiceDiscovery({})
+    }
+    finished(notice)
+  }
+  if (typeof wx.createUDPSocket === 'function') {
+    try {
+      socket = wx.createUDPSocket()
+      socket.onError(() => { socket?.close(); socket = undefined })
+      socket.onMessage(({ remoteInfo, message }) => {
+        const ip = remoteInfo.address
+        const data = typeof message === 'string' ? message : String.fromCharCode(...new Uint8Array(message).slice(0, 4096))
+        const protocol = ssdpProtocol(data)
+        if (!stopped && isLanIP(ip) && protocol) {
+          found({ id: deviceId(ip, protocol), ip, protocol, name: protocols[protocol].label })
+        }
+      })
+      socket.bind()
+      for (const target of Object.values(ssdpTargets)) socket.send({ address: '239.255.255.250', port: 1900, message: ssdpQuery(target) })
+    } catch { socket?.close(); socket = undefined }
+  }
+  async function scanServices() {
+    if (typeof wx.startLocalServiceDiscovery !== 'function') return false
+    wx.onLocalServiceFound(onFound)
+    mdns = true
+    for (const serviceType of serviceTypes) {
+      if (stopped) return true
+      await new Promise<void>(resolve => wx.startLocalServiceDiscovery({ serviceType, complete: () => resolve() }))
+      if (stopped) return true
+      await new Promise<void>(resolve => setTimeout(resolve, 2300))
+      if (stopped) return true
+      await new Promise<void>(resolve => wx.stopLocalServiceDiscovery({ complete: () => resolve() }))
+    }
+    return true
+  }
+  const timer = setTimeout(() => stop(), 5600)
+  void scanServices()
+  return () => stop()
+  // #endif
+
+  // #ifndef MP-WEIXIN
+  void found
+  void gateway
+  const browserTimer = setTimeout(() => finished('浏览器可预览遥控界面。使用微信真机发现设备，或通过网关搜索。'), 400)
+  return () => clearTimeout(browserTimer)
+  // #endif
+}

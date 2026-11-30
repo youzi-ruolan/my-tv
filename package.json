@@ -1,0 +1,59 @@
+{
+  "name": "uniremote",
+  "version": "0.4.2",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.32.1",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev:mp-weixin": "uni -p mp-weixin",
+    "build:mp-weixin": "uni build -p mp-weixin",
+    "check:mp-weixin": "node scripts/check-mp-weixin.mjs",
+    "dev:h5": "uni --host 127.0.0.1 --port 5173",
+    "build:h5": "uni build",
+    "dev:gateway": "tsx gateway/server.ts",
+    "typecheck": "vue-tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:browser": "playwright test",
+    "package:windows": "pnpm build:h5 && node scripts/package-windows.mjs"
+  },
+  "dependencies": {
+    "@dcloudio/uni-app": "3.0.0-5030420261029002",
+    "@dcloudio/uni-components": "3.0.0-5030420261029002",
+    "@dcloudio/uni-h5": "3.0.0-5030420261029002",
+    "@dcloudio/uni-mp-weixin": "3.0.0-5030420261029002",
+    "@fastify/websocket": "^11.2.0",
+    "bonjour-service": "^1.3.0",
+    "fastify": "^5.6.2",
+    "node-forge": "^1.3.3",
+    "pinia": "2.1.7",
+    "protobufjs": "^7.5.4",
+    "qrcode": "^1.5.4",
+    "vue": "3.4.21",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@dcloudio/types": "3.4.31",
+    "@dcloudio/vite-plugin-uni": "3.0.0-5030420261029002",
+    "@eslint/js": "^9.39.0",
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^22.0.0",
+    "@types/node-forge": "^1.3.14",
+    "@types/qrcode": "^1.5.5",
+    "@types/ws": "^8.5.0",
+    "eslint": "^9.39.0",
+    "eslint-plugin-vue": "^10.6.0",
+    "miniprogram-api-typings": "^4.0.0",
+    "prettier": "^3.6.0",
+    "sass": "1.77.8",
+    "tsx": "^4.20.0",
+    "typescript": "~5.7.3",
+    "typescript-eslint": "^8.46.0",
+    "vite": "5.2.8",
+    "vitest": "^2.1.9",
+    "vue-tsc": "^2.2.12"
+  }
+}

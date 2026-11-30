@@ -1,0 +1,27 @@
+{
+    "name" : "极简遥控",
+    "appid" : "__UNI__UNIREMOTE",
+    "description" : "在同一局域网使用手机遥控电视",
+    "versionName" : "0.4.2",
+    "versionCode" : "402",
+    "uniStatistics" : {
+        "enable" : false
+    },
+    "h5" : {
+        "router" : {
+            "mode" : "hash"
+        }
+    },
+    "mp-weixin" : {
+        "appid" : "wxd7b17df348c02834",
+        "setting" : {
+            "urlCheck" : true,
+            "es6" : true,
+            "postcss" : true,
+            "minified" : true
+        },
+        "darkmode" : true,
+        "themeLocation" : "theme.json",
+        "usingComponents" : true
+    }
+}

@@ -1,0 +1,214 @@
+import { expect, test } from '@playwright/test'
+import { createGateway } from '../gateway/server'
+
+let gateway: Awaited<ReturnType<typeof createGateway>>
+let url: string
+let commands: string[]
+let requests: string[]
+const ip = '192.168.1.20'
+const googleTVIP = '192.168.1.22'
+test.beforeEach(async () => {
+  commands = []
+  requests = []
+  gateway = await createGateway({
+    authCode: 'A123ABCD',
+    tvHttp: async target => {
+      requests.push(target)
+      if (target === 'http://' + googleTVIP + ':8060/query/device-info') return { status: 404, text: '' }
+      if (target.endsWith('getVolum')) return { status: 200, text: JSON.stringify({ data: JSON.stringify({ volum: 21 }) }) }
+      if (target.endsWith('/query/device-info')) return { status: 200, text: '<device-info><is-tv>true</is-tv></device-info>' }
+      commands.push(target)
+      return { status: 200, text: '{"status":0}' }
+    },
+  })
+  url = await gateway.app.listen({ host: '127.0.0.1', port: 0 })
+})
+test.afterEach(async () => gateway.app.close())
+
+test('uses the demo remote, holds volume and persists theme', async ({ page }) => {
+  await page.goto(url)
+  await expect(page.getByText('查找附近的电视', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: /试用遥控器/ }).click()
+  await expect(page.getByText('演示模式', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(page.getByText('演示按键 · 确认', { exact: true })).toBeVisible()
+  const volume = page.getByRole('button', { name: '增大音量', exact: true })
+  const volumeLabel = page.locator('.simulated-screen').getByText(/^音量 \d+$/)
+  await volume.hover()
+  await page.mouse.down()
+  await expect.poll(async () => (await volumeLabel.innerText()).match(/\d+/)?.[0]).not.toBe('28')
+  await page.mouse.up()
+  const stopped = await volumeLabel.innerText()
+  await page.waitForTimeout(400)
+  await expect(volumeLabel).toHaveText(stopped)
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: '深色', exact: true }).click()
+  await expect(page.locator('.app-shell')).toHaveClass(/dark/)
+  await page.reload()
+  await expect(page.locator('.app-shell')).toHaveClass(/dark/)
+})
+
+test('validates manual input and sends a real gateway command to a mock TV', async ({ page }) => {
+  await page.goto(url)
+  await page.getByRole('button', { name: /局域网网关/ }).click()
+  await page.locator('#gateway-address input').fill(url.replace('http://', ''))
+  await page.locator('#gateway-code input').fill(gateway.code)
+  await page.getByRole('button', { name: '授权网关', exact: true }).click()
+  await expect(page.getByText('网关已授权，可以搜索或连接电视。')).toBeVisible()
+
+  await page.getByRole('button', { name: '手动添加', exact: true }).click()
+  await page.locator('#device-name input').fill('测试电视')
+  await page.locator('#device-ip input').fill('8.8.8.8')
+  await page.getByRole('button', { name: '连接电视', exact: true }).click()
+  await expect(page.getByText(/请输入电视的局域网 IPv4/)).toBeVisible()
+  await page.locator('#device-ip input').fill(ip)
+  await page.getByRole('button', { name: '连接电视', exact: true }).click()
+  await expect(page.getByText('已建立连接', { exact: true }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: '静音', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(page.getByText('指令已发送 · 确认', { exact: true })).toBeVisible()
+  expect(commands).toEqual(['http://' + ip + ':6095/controller?action=keyevent&keycode=enter'])
+  await page.getByRole('button', { name: '断开连接', exact: true }).click()
+  await expect(page.getByText('还没有连接电视', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '选择电视', exact: true }).click()
+  await page.getByText('测试电视', { exact: true }).click()
+  await expect(page.getByText('已建立连接', { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: '切换电视', exact: true }).click()
+  await expect(page.getByText('测试电视', { exact: true })).toBeVisible()
+})
+
+test('renders phone layout without horizontal scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(url)
+  await expect(page.getByRole('button', { name: '搜索电视', exact: true })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  await page.getByRole('button', { name: '遥控器', exact: true }).click()
+  await expect(page.getByText('还没有连接电视', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '试用遥控器', exact: true }).click()
+  const confirm = page.getByRole('button', { name: '确认', exact: true })
+  await expect(confirm).toBeVisible()
+  await expect(confirm).toHaveCSS('border-radius', '50%')
+  const box = await confirm.boundingBox()
+  expect(box?.width).toBe(box?.height)
+  expect(box?.width).toBeGreaterThanOrEqual(64)
+  await confirm.click()
+  await expect(page.getByText('演示按键 · 确认', { exact: true })).toBeVisible()
+  for (const name of ['上', '左', '右', '下', '减小音量', '上一频道', '播放 / 暂停']) {
+    const key = page.getByRole('button', { name, exact: true })
+    await key.click()
+    await expect(page.getByText('演示按键 · ' + name, { exact: true })).toBeVisible()
+  }
+  await page.getByRole('button', { name: '静音', exact: true }).click()
+  await expect(page.locator('.remote-feedback-value')).toHaveText('已静音')
+  await page.getByRole('button', { name: '电源', exact: true }).click()
+  await expect(page.locator('.remote-feedback-value')).toHaveText('已关机')
+  await page.getByRole('button', { name: '数字', exact: true }).click()
+  await page.getByRole('button', { name: '7', exact: true }).click()
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.getByText('演示按键 · 7', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('button', { name: '信号源', exact: true }).click()
+  await expect(page.getByText('演示按键 · 信号源', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '电视设置', exact: true }).click()
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.getByText('演示按键 · 电视设置', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+})
+
+test('returns to the same TV after first-time gateway enrollment', async ({ page }) => {
+  await page.goto(url)
+  await page.getByRole('button', { name: '手动添加', exact: true }).click()
+  await page.locator('#device-name input').fill('客厅小米')
+  await page.locator('#device-ip input').fill(ip)
+  await page.getByRole('button', { name: '连接电视', exact: true }).click()
+  await expect(page.locator('#gateway-address input')).toHaveValue(new URL(url).host)
+  await page.locator('#gateway-code input').fill(gateway.code)
+  await page.getByRole('button', { name: '授权网关', exact: true }).click()
+  await expect(page.getByText('客厅小米', { exact: true })).toBeVisible()
+  await expect(page.getByText('连接时音量 21', { exact: true })).toBeVisible()
+  expect(commands).toEqual([])
+  await page.getByRole('button', { name: '返回', exact: true }).click()
+  await expect(page.getByText('指令已发送 · 返回', { exact: true })).toBeVisible()
+  expect(commands).toEqual(['http://' + ip + ':6095/controller?action=keyevent&keycode=back'])
+})
+
+for (const [brand, hint] of [['海信', /电视主页显示 VIDAA/], ['TCL', /Fire TV 暂待适配/]] as const) {
+  test('onboards ' + brand + ' Roku and sends Select', async ({ page }) => {
+    await page.goto(url)
+    await page.getByRole('button', { name: '手动添加', exact: true }).click()
+    await page.getByRole('button', { name: brand, exact: true }).click()
+    await expect(page.getByText(hint)).toBeVisible()
+    await page.locator('#device-ip input').fill(ip)
+    await page.getByRole('button', { name: '连接电视', exact: true }).click()
+    await page.locator('#gateway-code input').fill(gateway.code)
+    await page.getByRole('button', { name: '授权网关', exact: true }).click()
+    await expect(page.getByText(brand + '电视', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '确认', exact: true }).click()
+    await expect(page.getByText('指令已发送 · 确认', { exact: true })).toBeVisible()
+    expect(commands).toEqual(['http://' + ip + ':8060/keypress/Select'])
+    expect(requests).toEqual([
+      'http://' + ip + ':8060/query/device-info',
+      'http://' + ip + ':8060/query/device-info',
+      'http://' + ip + ':8060/keypress/Select',
+    ])
+  })
+}
+
+test('identifies a TCL Google TV only when Android discovery returns its exact IP', async ({ page }) => {
+  let advertisedIP = '192.168.1.21'
+  await page.route('**/api/discovery/start', route => route.fulfill({
+    json: { devices: [{ id: 'android:' + advertisedIP, protocol: 'android', ip: advertisedIP, name: 'Google TV' }] },
+  }))
+  let probed = false
+  await page.route('**/api/devices/probe', async route => {
+    expect(route.request().postDataJSON()).toMatchObject({ ip: googleTVIP, protocol: 'android' })
+    probed = true
+    await route.fulfill({ json: { status: 'pairing' } })
+  })
+  await page.goto(url)
+  await page.getByRole('button', { name: '手动添加', exact: true }).click()
+  await page.getByRole('button', { name: 'TCL', exact: true }).click()
+  await page.locator('#device-ip input').fill(googleTVIP)
+  await page.getByRole('button', { name: '连接电视', exact: true }).click()
+  await page.locator('#gateway-code input').fill(gateway.code)
+  await page.getByRole('button', { name: '授权网关', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('请选择 V2')
+  expect(probed).toBe(false)
+  advertisedIP = googleTVIP
+  await page.getByRole('button', { name: '连接电视', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '输入电视验证码' })).toBeVisible()
+  expect(probed).toBe(true)
+  expect(requests).toEqual(Array(2).fill('http://' + googleTVIP + ':8060/query/device-info'))
+})
+
+for (const brand of ['创维', '雷鸟']) {
+  test('pairs ' + brand + ' through Android V2 and sends OK', async ({ page }) => {
+    await page.route('**/api/devices/probe', async route => {
+      expect(route.request().postDataJSON()).toMatchObject({ ip, protocol: 'android' })
+      await route.fulfill({ json: { status: 'pairing' } })
+    })
+    await page.route('**/api/devices/*/pair', async route => {
+      expect(route.request().postDataJSON()).toMatchObject({ code: 'ABC123' })
+      await route.fulfill({ json: { status: 'connected', capabilities: { keys: ['ok'] } } })
+    })
+    await page.route('**/api/devices/*/keys', async route => {
+      expect(route.request().postDataJSON()).toEqual({ key: 'ok' })
+      await route.fulfill({ json: { status: 'sent' } })
+    })
+    await page.goto(url)
+    await page.getByRole('button', { name: '手动添加', exact: true }).click()
+    await page.getByRole('button', { name: brand, exact: true }).click()
+    await page.getByRole('button', { name: '安卓 / Google TV · V2', exact: true }).click()
+    await expect(page.getByRole('button', { name: '已授权 ADB', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '安卓 / Google TV · V2', exact: true }).last().click()
+    await page.locator('#device-ip input').fill(ip)
+    await page.getByRole('button', { name: '连接电视', exact: true }).click()
+    await page.locator('#gateway-code input').fill(gateway.code)
+    await page.getByRole('button', { name: '授权网关', exact: true }).click()
+    await page.locator('input[maxlength="6"]').fill('abc123')
+    await page.getByRole('button', { name: '完成配对', exact: true }).click()
+    await expect(page.getByText(brand + '电视', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '确认', exact: true }).click()
+    await expect(page.getByText('指令已发送 · 确认', { exact: true })).toBeVisible()
+  })
+}

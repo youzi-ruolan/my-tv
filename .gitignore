@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.uniremote/
+test-results/
+project.private.config.json
+*.log

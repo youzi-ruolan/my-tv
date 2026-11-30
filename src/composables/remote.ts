@@ -1,0 +1,175 @@
+import { computed, ref } from 'vue'
+import { allKeys, keyLabels, type Capabilities, type Device, type Key } from '../../packages/protocol-core'
+import { createHttpAdapter, TvError } from '../../packages/protocol-core/http'
+import { authorizeGateway, gatewayConnect, gatewayDisconnect, gatewayKey, gatewayPair, shouldUseGateway } from '../services/gateway'
+import { http } from '../services/platform'
+import { usePreferences } from '../stores/preferences'
+
+type State = 'idle' | 'connecting' | 'pairing' | 'connected' | 'reconnecting' | 'disconnected' | 'unsupported' | 'error'
+
+export function useRemote() {
+  const preferences = usePreferences()
+  const state = ref<State>('idle')
+  const current = ref<Device>()
+  const demo = ref(false)
+  const capabilities = ref<Capabilities>({ keys: [] })
+  const message = ref('')
+  const duration = ref<number>()
+  const demoVolume = ref(28)
+  const demoMuted = ref(false)
+  const demoPower = ref(true)
+  const canSend = computed(() => state.value === 'connected')
+  let generation = 0
+  let active: { send: (key: Key) => Promise<void>; close: () => void } | undefined
+  let repeat: ReturnType<typeof setTimeout> | undefined
+  let busy = false
+  let gatewayIdle = Promise.resolve()
+  function sequenceGateway<T>(operation: () => Promise<T>): Promise<T> {
+    const result = gatewayIdle.then(operation)
+    gatewayIdle = result.then(() => {}, () => {})
+    return result
+  }
+  let holdGeneration = 0
+  let suppressedTap: { key: Key; until: number } | undefined
+
+  function clearHold() {
+    clearTimeout(repeat)
+    holdGeneration++
+    if (suppressedTap) suppressedTap.until = Date.now() + 450
+  }
+  function disconnect() {
+    clearHold()
+    suppressedTap = undefined
+    generation++
+    active?.close()
+    active = undefined
+    current.value = undefined
+    demo.value = false
+    state.value = 'disconnected'
+    capabilities.value = { keys: [] }
+    message.value = ''
+  }
+  function connected(device: Device, result: Capabilities, model?: string) {
+    state.value = 'connected'
+    capabilities.value = result
+    current.value = { ...device, model: model || device.model }
+    preferences.lastId = device.id
+    preferences.save(current.value)
+  }
+  async function connect(device: Device, secret = '', reconnect = false) {
+    disconnect()
+    const attempt = generation
+    current.value = device
+    state.value = reconnect ? 'reconnecting' : 'connecting'
+    duration.value = undefined
+    const started = Date.now()
+    try {
+      if (shouldUseGateway(device)) {
+        const result = await sequenceGateway(async () => {
+          if (attempt !== generation) return
+          const connection = await gatewayConnect(device, secret)
+          if (attempt === generation) return connection
+          await gatewayDisconnect(device).catch(() => {})
+        })
+        if (!result || attempt !== generation) return
+        active = {
+          send: key => gatewayKey(device, key),
+          close: () => { void sequenceGateway(() => gatewayDisconnect(device)).catch(() => {}) },
+        }
+        if (result.status === 'pairing') state.value = 'pairing'
+        else if (result.capabilities) connected(device, result.capabilities, result.model)
+        else throw new TvError('网关未返回设备能力。')
+      } else {
+        const adapter = createHttpAdapter(device, http, secret)
+        const result = await adapter.connect()
+        if (attempt !== generation) { adapter.disconnect(); return }
+        active = { send: key => adapter.sendKey(key), close: () => adapter.disconnect() }
+        connected(device, result)
+      }
+    } catch (error) {
+      if (attempt !== generation) return
+      message.value = error instanceof Error ? error.message : '连接失败。'
+      state.value = error instanceof TvError && error.code === 'unsupported' ? 'unsupported' : 'error'
+    } finally {
+      if (attempt === generation) duration.value = Date.now() - started
+    }
+  }
+  async function pair(code: string) {
+    const device = current.value
+    if (!device || state.value !== 'pairing') return
+    const attempt = generation
+    state.value = 'connecting'
+    message.value = ''
+    try {
+      const result = await gatewayPair(device, code)
+      if (attempt !== generation) return
+      if (!result.capabilities) throw new TvError('配对后未建立控制连接。请重新连接。')
+      connected(device, result.capabilities, result.model)
+    } catch (error) {
+      if (attempt !== generation) return
+      state.value = 'pairing'
+      message.value = error instanceof Error ? error.message : '配对失败，请核对验证码。'
+    }
+  }
+  function startDemo() {
+    disconnect()
+    demo.value = true
+    demoVolume.value = 28
+    demoPower.value = true
+    demoMuted.value = false
+    state.value = 'connected'
+    capabilities.value = { keys: allKeys }
+    active = {
+      async send(key) {
+        if (key === 'volumeUp') demoVolume.value = Math.min(100, demoVolume.value + 1)
+        if (key === 'volumeDown') demoVolume.value = Math.max(0, demoVolume.value - 1)
+        if (key === 'power') demoPower.value = !demoPower.value
+        if (key === 'mute') demoMuted.value = !demoMuted.value
+      },
+      close() {},
+    }
+  }
+  async function send(key: Key) {
+    if (busy || !active || !canSend.value || !capabilities.value.keys.includes(key)) return
+    const attempt = generation
+    busy = true
+    try {
+      await active.send(key)
+      if (attempt !== generation) return
+      message.value = demo.value ? '演示按键 · ' + keyLabels[key] : '指令已发送 · ' + keyLabels[key]
+    } catch (error) {
+      if (attempt !== generation) return
+      clearHold()
+      message.value = error instanceof Error ? error.message : '发送失败，请重新连接。'
+      if (error instanceof TvError && ['network', 'auth', 'session'].includes(error.code)) {
+        state.value = 'disconnected'
+        active.close()
+        active = undefined
+      }
+    } finally {
+      busy = false
+    }
+  }
+  function press(key: Key) {
+    if (!['up', 'down', 'left', 'right', 'volumeUp', 'volumeDown'].includes(key) ||
+        !canSend.value || !capabilities.value.keys.includes(key)) return
+    clearHold()
+    const attempt = holdGeneration
+    suppressedTap = undefined
+    const tick = async () => {
+      if (attempt !== holdGeneration) return
+      suppressedTap = { key, until: Infinity }
+      await send(key)
+      if (attempt === holdGeneration) repeat = setTimeout(tick, 180)
+    }
+    repeat = setTimeout(tick, 330)
+  }
+  function tap(key: Key) {
+    const suppressed = suppressedTap?.key === key && Date.now() <= suppressedTap.until
+    suppressedTap = undefined
+    if (suppressed) return
+    void send(key)
+  }
+  return { state, current, demo, capabilities, message, duration, demoVolume, demoMuted, demoPower,
+    canSend, connect, disconnect, pair, startDemo, press, clearHold, tap, authorizeGateway }
+}
