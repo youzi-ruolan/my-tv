@@ -1,20 +1,23 @@
 import { expect, test } from '@playwright/test'
 import { createGateway } from '../gateway/server'
+import { deviceId } from '../packages/protocol-core'
 
 let gateway: Awaited<ReturnType<typeof createGateway>>
 let url: string
 let commands: string[]
 let requests: string[]
+let offlineRokuIPs: Set<string>
 const ip = '192.168.1.20'
 const googleTVIP = '192.168.1.22'
 test.beforeEach(async () => {
   commands = []
   requests = []
+  offlineRokuIPs = new Set([googleTVIP])
   gateway = await createGateway({
     authCode: 'A123ABCD',
     tvHttp: async target => {
       requests.push(target)
-      if (target === 'http://' + googleTVIP + ':8060/query/device-info') return { status: 404, text: '' }
+      if (target.endsWith('/query/device-info') && offlineRokuIPs.has(new URL(target).hostname)) return { status: 404, text: '' }
       if (target.endsWith('getVolum')) return { status: 200, text: JSON.stringify({ data: JSON.stringify({ volum: 21 }) }) }
       if (target.endsWith('/query/device-info')) return { status: 200, text: '<device-info><is-tv>true</is-tv></device-info>' }
       commands.push(target)
@@ -166,6 +169,73 @@ test('keeps manual TV inputs when opening and changing protocols on a small scre
   await page.locator('.modal-backdrop').click({ position: { x: 5, y: 5 } })
   await expect(form).toHaveCount(0)
 })
+
+for (const protocol of ['roku', 'android'] as const) {
+  test('replaces the saved ' + protocol + ' address only after a successful connection', async ({ page }) => {
+    const previous = { id: deviceId(ip, protocol), name: '客厅电视', ip, protocol }
+    const newIP = googleTVIP
+    await page.addInitScript(device => {
+      localStorage.setItem('uniremote.preferences', JSON.stringify({ type: 'object', data: {
+        version: 1, devices: [device], defaultId: device.id, lastId: device.id,
+      } }))
+    }, previous)
+    if (protocol === 'android') {
+      await page.route('**/api/devices/probe', async route => {
+        expect(route.request().postDataJSON()).toMatchObject({ ip: newIP, protocol: 'android' })
+        await route.fulfill({ json: { status: 'pairing' } })
+      })
+      await page.route('**/api/devices/*/pair', async route => {
+        if (route.request().postDataJSON().code !== 'ABC123') {
+          await route.fulfill({ status: 401, json: { message: '验证码不正确' } })
+          return
+        }
+        await route.fulfill({ json: { status: 'connected', capabilities: { keys: ['ok'] } } })
+      })
+    }
+
+    await page.goto(url)
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const edit = async () => {
+      await button('管理 客厅电视').click()
+      await button('编辑名称和 IP').click()
+      await page.locator('#device-name input').fill('新的客厅电视')
+      await page.locator('#device-ip input').fill(newIP)
+      await button('连接电视').click()
+    }
+    const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('uniremote.preferences')!).data)
+    await edit()
+    await page.locator('#gateway-code input').fill(gateway.code)
+    await button('授权网关').click()
+
+    const pairingDialog = page.getByRole('dialog', { name: '输入电视验证码' })
+    if (protocol === 'android') {
+      await expect(pairingDialog).toBeVisible()
+      await pairingDialog.locator('input[maxlength="6"]').fill('000000')
+      await button('完成配对').click()
+      await expect(pairingDialog.getByRole('alert')).toContainText('验证码不正确')
+    } else {
+      await expect(page.getByText('连接失败', { exact: true }).first()).toBeVisible()
+    }
+    expect(await saved()).toMatchObject({ devices: [previous], defaultId: previous.id, lastId: previous.id })
+
+    if (protocol === 'android') {
+      await pairingDialog.getByRole('button', { name: '关闭', exact: true }).click()
+      await button('设备').click()
+      await expect(page.locator('.device-action')).toContainText(ip)
+      await edit()
+      await pairingDialog.locator('input[maxlength="6"]').fill('ABC123')
+      await button('完成配对').click()
+    } else {
+      offlineRokuIPs.delete(newIP)
+      await button('重新连接').click()
+    }
+    await expect(page.getByText('已建立连接', { exact: true }).first()).toBeVisible()
+    const newId = deviceId(newIP, protocol)
+    expect(await saved()).toMatchObject({
+      devices: [{ id: newId, ip: newIP, name: '新的客厅电视', protocol }], defaultId: newId, lastId: newId,
+    })
+  })
+}
 
 for (const [brand, hint] of [['海信', /电视主页显示 VIDAA/], ['TCL', /Fire TV 暂待适配/]] as const) {
   test('onboards ' + brand + ' Roku and sends Select', async ({ page }) => {

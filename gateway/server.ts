@@ -114,7 +114,7 @@ export async function createGateway(options: { directory?: string; web?: string;
     return { status: 'sent' }
   }
   app.get('/health', async () => ({
-    service: 'UniRemote', version: '0.4.2',
+    service: 'UniRemote', version: '0.4.3',
     protocols: Object.keys(protocols).filter(protocol => protocol !== 'adb' || options.adb),
   }))
   app.post('/api/auth', async request => {

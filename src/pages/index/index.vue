@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { onHide } from '@dcloudio/uni-app'
 import Icon from '../../components/Icon.vue'
 import RemoteKey from '../../components/RemoteKey.vue'
-import { useRemote } from '../../composables/remote'
+import { useRemote, type ConnectOptions } from '../../composables/remote'
 import { usePreferences, type Theme } from '../../stores/preferences'
 import { discover, iosLocalNetworkHint, isIOS, networkAPIs, networkInfo } from '../../services/platform'
 import { gatewayAccess, gatewayDiscover, gatewayForgetPairing, gatewayHealth, gatewayStopDiscovery, gatewayURL } from '../../services/gateway'
@@ -17,7 +17,7 @@ type Panel = 'manual' | 'gateway' | 'pair' | 'diagnostics' | 'numbers' | 'manage
 
 const preferences = usePreferences()
 const remote = useRemote()
-const { state, demo, current, capabilities, duration, message, demoVolume, demoMuted, demoPower } = remote
+const { state, demo, current, pendingReplacement, capabilities, duration, message, demoVolume, demoMuted, demoPower } = remote
 const tab = ref<Tab>('devices')
 const panel = ref<Panel>()
 const network = ref<{ network: string; ip?: string }>({ network: 'unknown' })
@@ -37,6 +37,7 @@ const code = ref('')
 const submitting = ref(false)
 const notice = ref('')
 const selected = ref<Device>()
+let manualReplacementId: string | undefined
 type ProtocolChoice = Protocol | 'auto'
 type Brand = 'tcl' | 'ffalcon' | 'skyworth' | 'hisense' | 'any'
 interface BrandProfile {
@@ -177,8 +178,9 @@ function close() {
   code.value = ''
   gatewayForm.code = ''
 }
-function manual(device?: Device) {
+function manual(device?: Device, replaceId = device?.id) {
   selected.value = device
+  manualReplacementId = preferences.devices.find(item => item.id === replaceId)?.id
   Object.assign(form, { name: device?.name || '', ip: device?.ip || '', protocol: device?.protocol || 'auto', brand: 'any', port: String(device?.port || 5555), secret: '' })
   open('manual')
 }
@@ -244,17 +246,17 @@ function startScan() {
     }).finally(() => { gatewayDone = true; finish() })
   }
 }
-async function launch(device: Device, secret = '', reconnect = false) {
+async function launch(device: Device, options: ConnectOptions = {}) {
   if ((browserClient || usesGateway(device.protocol)) && !gatewayAccess.token) {
-    afterAuthorization = () => launch(device, secret, reconnect)
+    afterAuthorization = () => launch(device, options)
     notice.value = ''
     open('gateway')
     return
   }
-  if (device.protocol === 'sony' && !secret) { manual(device); return }
+  if (device.protocol === 'sony' && !options.secret) { manual(device, options.replaceId); return }
   panel.value = undefined
   changeTab('remote')
-  await remote.connect(device, secret, reconnect)
+  await remote.connect(device, options)
   if (state.value === 'pairing') { code.value = ''; open('pair') }
 }
 async function submitDevice() {
@@ -283,10 +285,9 @@ async function submitDevice() {
   const id = deviceId(ip, protocol, port)
   const name = form.name.trim().slice(0, 40) || (form.brand === 'any' ? protocols[protocol].label : brandProfile.value.label + '电视')
   const device = { id, ip, protocol, port, name }
-  if (selected.value && preferences.devices.some(item => item.id === selected.value?.id)) preferences.save(device, selected.value.id)
   const secret = form.secret.trim()
   form.secret = ''
-  await launch(device, secret)
+  await launch(device, { secret, replaceId: manualReplacementId })
 }
 function enterDemo() {
   panel.value = undefined
@@ -384,7 +385,7 @@ function remove() {
   const id = selected.value.id
   uni.showModal({ title: '删除设备', content: '要从本机设备列表中移除这台电视吗？', success: ({ confirm }) => {
     if (!confirm) return
-    if (current.value?.id === id) remote.disconnect()
+    if (current.value?.id === id || pendingReplacement.value === id) remote.disconnect()
     preferences.remove(id)
     close()
   } })
@@ -425,7 +426,7 @@ onMounted(async () => {
   uni.onNetworkStatusChange(onNetwork)
   if (preferences.autoConnect && network.value.network === 'wifi') {
     const device = preferences.devices.find(item => item.id === (preferences.defaultId || preferences.lastId))
-    if (device && device.protocol !== 'sony' && !usesGateway(device.protocol)) void launch(device, '', true)
+    if (device && device.protocol !== 'sony' && !usesGateway(device.protocol)) void launch(device, { reconnect: true })
   }
 })
 onHide(() => { remote.clearHold(); if (searching.value) stopScan() })
@@ -575,7 +576,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
                 <text v-if="capabilities.volume !== undefined" class="muted">连接时音量 {{ capabilities.volume }}</text>
               </view>
               <view class="detail-actions">
-                <button role="button" tabindex="0" v-if="current && (state === 'error' || state === 'unsupported' || state === 'disconnected')" class="btn primary" @click="launch(current, '', true)">重新连接</button>
+                <button role="button" tabindex="0" v-if="current && (state === 'error' || state === 'unsupported' || state === 'disconnected')" class="btn primary" @click="launch(current, { reconnect: true, replaceId: pendingReplacement })">重新连接</button>
                 <button role="button" tabindex="0" v-if="state === 'pairing'" class="btn primary" @click="open('pair')">输入电视验证码</button>
                 <button role="button" tabindex="0" class="btn subtle" @click="changeTab('devices')">切换电视</button>
                 <button role="button" tabindex="0" v-if="state === 'connected' || state === 'connecting' || state === 'reconnecting' || demo" class="text-button" @click="remote.disconnect()">{{ demo ? '退出演示' : state === 'connected' ? '断开连接' : '取消连接' }}</button>
@@ -595,7 +596,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
             <view class="card settings-card">
               <text class="card-title">关于极简遥控</text>
               <button role="button" tabindex="0" v-for="item in ([['gateway', 'link'], ['diagnostics', 'diagnostics'], ['compatibility', 'devices'], ['privacy', 'shield']] as const)" :key="item[0]" class="tool-row" @click="open(item[0])"><view class="tile-icon"><Icon :name="item[1]" :size="20" /></view><view class="tool-copy"><text class="row-title">{{ formTitles[item[0]] }}</text></view><Icon name="arrow" :size="16" /></button>
-              <text class="muted version">UniRemote 0.4.2</text>
+              <text class="muted version">UniRemote 0.4.3</text>
             </view>
           </view>
         </template>

@@ -6,11 +6,17 @@ import { http } from '../services/platform'
 import { usePreferences } from '../stores/preferences'
 
 type State = 'idle' | 'connecting' | 'pairing' | 'connected' | 'reconnecting' | 'disconnected' | 'unsupported' | 'error'
+export interface ConnectOptions {
+  secret?: string
+  reconnect?: boolean
+  replaceId?: string
+}
 
 export function useRemote() {
   const preferences = usePreferences()
   const state = ref<State>('idle')
   const current = ref<Device>()
+  const pendingReplacement = ref<string>()
   const demo = ref(false)
   const capabilities = ref<Capabilities>({ keys: [] })
   const message = ref('')
@@ -44,6 +50,7 @@ export function useRemote() {
     active?.close()
     active = undefined
     current.value = undefined
+    pendingReplacement.value = undefined
     demo.value = false
     state.value = 'disconnected'
     capabilities.value = { keys: [] }
@@ -54,12 +61,14 @@ export function useRemote() {
     capabilities.value = result
     current.value = { ...device, model: model || device.model }
     preferences.lastId = device.id
-    preferences.save(current.value)
+    preferences.save(current.value, pendingReplacement.value)
+    pendingReplacement.value = undefined
   }
-  async function connect(device: Device, secret = '', reconnect = false) {
+  async function connect(device: Device, { secret = '', reconnect = false, replaceId }: ConnectOptions = {}) {
     disconnect()
     const attempt = generation
     current.value = device
+    pendingReplacement.value = replaceId
     state.value = reconnect ? 'reconnecting' : 'connecting'
     duration.value = undefined
     const started = Date.now()
@@ -170,6 +179,6 @@ export function useRemote() {
     if (suppressed) return
     void send(key)
   }
-  return { state, current, demo, capabilities, message, duration, demoVolume, demoMuted, demoPower,
+  return { state, current, pendingReplacement, demo, capabilities, message, duration, demoVolume, demoMuted, demoPower,
     canSend, connect, disconnect, pair, startDemo, press, clearHold, tap, authorizeGateway }
 }
