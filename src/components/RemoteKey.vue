@@ -77,12 +77,9 @@ function touchEnd() {
   border-radius: 50%;
 }
 .remote-key-direction {
+  --direction-fill: var(--remote-key-top, #fff);
   width: 64px;
   height: 64px;
-  background:
-    radial-gradient(circle at 47% 43%, var(--remote-key-top, #fff) 4px, var(--remote-key-edge, #cfdfd4) 15px, transparent 16px),
-    radial-gradient(circle at 50% 52%, rgba(23,57,39,.23) 12px, transparent 19px);
-  box-shadow: none;
 }
 .remote-key-confirm {
   width: 70px;
@@ -111,9 +108,15 @@ function touchEnd() {
   background: var(--selected, #def1e3);
   box-shadow: inset 0 1px 3px rgba(23,57,39,.18);
 }
-.remote-key-direction.remote-key-pressed, .remote-key-direction:active {
-  background: radial-gradient(circle at center, var(--selected, #def1e3) 8px, var(--remote-key-edge, #cfdfd4) 15px, transparent 16px);
+.remote-key-direction, .remote-key-direction.remote-key-pressed, .remote-key-direction:active {
+  background:
+    radial-gradient(circle at center, var(--direction-fill) 5px, var(--remote-key-edge, #cfdfd4) 15px, transparent 16px),
+    radial-gradient(circle at center, rgba(23,57,39,.23) 14px, transparent 20px);
   box-shadow: none;
+}
+.remote-key-direction.remote-key-pressed, .remote-key-direction:active {
+  --direction-fill: var(--selected, #def1e3);
+  transform: scale(.96);
 }
 .remote-key-power.remote-key-pressed, .remote-key-power:active {
   background: var(--power, #ffedeb);
