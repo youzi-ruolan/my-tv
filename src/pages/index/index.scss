@@ -16,6 +16,7 @@
     --remote-ring-top: #304b3b; --remote-ring: #223c30; --remote-ring-line: #466453;
     --remote-confirm-top: #41936a; --remote-confirm: #317c56; --remote-confirm-edge: #21573c;
     --remote-icon: brightness(0) invert(.86); --remote-power-line: #6a4139; --remote-power-top: #583530;
+    --remote-power-glow: rgba(255,118,104,.24);
     --remote-power-icon: brightness(0) saturate(100%) invert(75%) sepia(23%) saturate(944%) hue-rotate(312deg);
     .icon { filter: brightness(0) invert(.86); }
     .brand-icon .icon, .hero-button .icon { filter: none; }
@@ -109,8 +110,9 @@
   margin: 14px auto 17px;
   border: 1px solid var(--remote-ring-line);
   border-radius: 50%;
-  background: linear-gradient(155deg, var(--remote-ring-top), var(--remote-ring));
-  box-shadow: inset 0 1px 3px var(--remote-key-top), inset 0 -4px 0 var(--remote-key-edge), 0 4px 9px rgba(23,57,39,.10);
+  background: radial-gradient(ellipse at 38% 22%, var(--remote-ring-top), var(--remote-ring) 75%);
+  box-shadow: inset 0 2px 4px var(--remote-key-top), inset 0 -3px 4px var(--remote-key-edge),
+    0 3px 0 var(--remote-key-edge), 0 7px 12px rgba(23,57,39,.16);
 }
 .dpad-slot { position: absolute; width: 64px; height: 64px; }
 .dpad-up, .dpad-down { left: 50%; transform: translateX(-50%); }
@@ -130,7 +132,8 @@
   border: 1px solid var(--remote-key-line);
   border-radius: 24px;
   background: linear-gradient(180deg, var(--remote-key-top), var(--remote-key-fill));
-  box-shadow: 0 2px 0 var(--remote-key-edge);
+  box-shadow: inset 0 1px 0 var(--remote-key-top), 0 2px 0 var(--remote-key-edge),
+    0 6px 10px rgba(23,57,39,.16);
   overflow: hidden;
 }
 .rocker-label { display: block; text-align: center; font-size: 12px; line-height: 1.3; color: var(--muted); }
