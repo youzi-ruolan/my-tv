@@ -26,7 +26,11 @@ test.beforeEach(async () => {
   })
   url = await gateway.app.listen({ host: '127.0.0.1', port: 0 })
 })
-test.afterEach(async () => gateway.app.close())
+test.afterEach(async ({ page }) => {
+  await page.close()
+  gateway.app.server.closeIdleConnections()
+  await gateway.app.close()
+})
 
 test('uses the demo remote, holds volume and persists theme', async ({ page }) => {
   await page.goto(url)
@@ -151,7 +155,7 @@ test('keeps manual TV inputs when opening and changing protocols on a small scre
   await expect(form.getByText('电视预共享密钥（PSK）')).toBeVisible()
   await expect(picker).toHaveAttribute('aria-expanded', 'false')
   await form.getByRole('button', { name: 'TCL', exact: true }).click()
-  await expect(picker).toHaveText('自动识别 · TCL')
+  await expect(picker).toHaveText('TCL+ · 局域网遥控')
   await picker.locator('.icon').click()
   await expect(form.getByRole('button', { name: '索尼 · BRAVIA', exact: true })).toHaveCount(0)
   await form.getByRole('button', { name: 'Roku TV · ECP', exact: true }).click()
@@ -243,6 +247,10 @@ for (const [brand, hint] of [['海信', /电视主页显示 VIDAA/], ['TCL', /Fi
     await page.getByRole('button', { name: '手动添加', exact: true }).click()
     await page.getByRole('button', { name: brand, exact: true }).click()
     await expect(page.getByText(hint)).toBeVisible()
+    if (brand === 'TCL') {
+      await page.locator('.picker').click()
+      await page.getByRole('button', { name: '自动识别 · TCL', exact: true }).click()
+    }
     await page.locator('#device-ip input').fill(ip)
     await page.getByRole('button', { name: '连接电视', exact: true }).click()
     await page.locator('#gateway-code input').fill(gateway.code)
@@ -259,32 +267,38 @@ for (const [brand, hint] of [['海信', /电视主页显示 VIDAA/], ['TCL', /Fi
   })
 }
 
-test('identifies a TCL Google TV only when Android discovery returns its exact IP', async ({ page }) => {
-  let advertisedIP = '192.168.1.21'
-  await page.route('**/api/discovery/start', route => route.fulfill({
-    json: { devices: [{ id: 'android:' + advertisedIP, protocol: 'android', ip: advertisedIP, name: 'Google TV' }] },
-  }))
-  let probed = false
-  await page.route('**/api/devices/probe', async route => {
-    expect(route.request().postDataJSON()).toMatchObject({ ip: googleTVIP, protocol: 'android' })
-    probed = true
-    await route.fulfill({ json: { status: 'pairing' } })
+for (const brand of ['TCL', '海信']) {
+  test('identifies ' + brand + ' Google TV only when Android discovery returns its exact IP', async ({ page }) => {
+    let advertisedIP = '192.168.1.21'
+    await page.route('**/api/discovery/start', route => route.fulfill({
+      json: { devices: [{ id: 'android:' + advertisedIP, protocol: 'android', ip: advertisedIP, name: 'Google TV' }] },
+    }))
+    let probed = false
+    await page.route('**/api/devices/probe', async route => {
+      expect(route.request().postDataJSON()).toMatchObject({ ip: googleTVIP, protocol: 'android' })
+      probed = true
+      await route.fulfill({ json: { status: 'pairing' } })
+    })
+    await page.goto(url)
+    await page.getByRole('button', { name: '手动添加', exact: true }).click()
+    await page.getByRole('button', { name: brand, exact: true }).click()
+    if (brand === 'TCL') {
+      await page.locator('.picker').click()
+      await page.getByRole('button', { name: '自动识别 · TCL', exact: true }).click()
+    }
+    await page.locator('#device-ip input').fill(googleTVIP)
+    await page.getByRole('button', { name: '连接电视', exact: true }).click()
+    await page.locator('#gateway-code input').fill(gateway.code)
+    await page.getByRole('button', { name: '授权网关', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('Google TV')
+    expect(probed).toBe(false)
+    advertisedIP = googleTVIP
+    await page.getByRole('button', { name: '连接电视', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: '输入电视验证码' })).toBeVisible()
+    expect(probed).toBe(true)
+    expect(requests).toEqual(Array(2).fill('http://' + googleTVIP + ':8060/query/device-info'))
   })
-  await page.goto(url)
-  await page.getByRole('button', { name: '手动添加', exact: true }).click()
-  await page.getByRole('button', { name: 'TCL', exact: true }).click()
-  await page.locator('#device-ip input').fill(googleTVIP)
-  await page.getByRole('button', { name: '连接电视', exact: true }).click()
-  await page.locator('#gateway-code input').fill(gateway.code)
-  await page.getByRole('button', { name: '授权网关', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('请选择 V2')
-  expect(probed).toBe(false)
-  advertisedIP = googleTVIP
-  await page.getByRole('button', { name: '连接电视', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: '输入电视验证码' })).toBeVisible()
-  expect(probed).toBe(true)
-  expect(requests).toEqual(Array(2).fill('http://' + googleTVIP + ':8060/query/device-info'))
-})
+}
 
 for (const brand of ['创维', '雷鸟']) {
   test('pairs ' + brand + ' through Android V2 and sends OK', async ({ page }) => {
@@ -303,7 +317,7 @@ for (const brand of ['创维', '雷鸟']) {
     await page.goto(url)
     await page.getByRole('button', { name: '手动添加', exact: true }).click()
     await page.getByRole('button', { name: brand, exact: true }).click()
-    await page.getByRole('button', { name: '安卓 / Google TV · V2', exact: true }).click()
+    await page.locator('.picker').click()
     await expect(page.getByRole('button', { name: '已授权 ADB', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '安卓 / Google TV · V2', exact: true }).last().click()
     await page.locator('#device-ip input').fill(ip)

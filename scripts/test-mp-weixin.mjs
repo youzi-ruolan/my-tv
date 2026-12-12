@@ -1,0 +1,125 @@
+// Execute the actual compiled Mini Program modules against local wx test doubles.
+import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
+import { createDecipheriv } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { clearTimeout, setTimeout } from 'node:timers'
+import { setImmediate } from 'node:timers/promises'
+import { createContext, runInContext } from 'node:vm'
+import process from 'node:process'
+
+const root = resolve('dist/build/mp-weixin')
+const ip = '192.168.1.20'
+const requests = []
+const urls = []
+let tcp
+const wx = {
+  getSystemInfoSync: () => ({ platform: 'ios', language: 'zh_CN' }),
+  getDeviceInfo: () => ({ platform: 'ios' }),
+  getStorageSync() {}, setStorageSync() {},
+  createTCPSocket() {
+    tcp = {
+      onConnect(callback) { this.connected = callback },
+      onMessage(callback) { this.received = callback },
+      onClose(callback) { this.closed = callback },
+      onError(callback) { this.error = callback },
+      connect({ address, port }) {
+        assert.equal(address, ip)
+        assert.equal(port, 6553)
+        this.connected()
+      },
+      write(packet) {
+        const bytes = Buffer.from(packet)
+        assert.equal(bytes.readUInt32BE(), bytes.length - 4)
+        if (!this.ready) {
+          assert.match(bytes.subarray(4).toString(), /^159>>UniRemote>>1>>[0-9a-f]{16}>>1$/)
+          const data = Buffer.from('159>>test>>14>>a>>b>>c>>1')
+          const reply = Buffer.alloc(data.length + 4)
+          reply.writeUInt32BE(data.length)
+          data.copy(reply, 4)
+          this.ready = true
+          this.received({ message: reply.buffer })
+        } else {
+          const decipher = createDecipheriv('aes-128-cbc', 'tnscreentnscreen', Buffer.from('1234567890abcdef'.repeat(2), 'hex'))
+          requests.push(Buffer.concat([decipher.update(bytes.subarray(4)), decipher.final()]).toString())
+        }
+      },
+      close() { this.closed() },
+    }
+    return tcp
+  },
+  request({ url, data, method, header, success }) {
+    urls.push(url)
+    assert.ok(url.startsWith('http://' + ip), 'Unexpected gateway or external request')
+    let body = ''
+    if (url.endsWith('/general?action=getVolum')) body = '{"status":0,"data":{"volume":22}}'
+    else if (url.endsWith('/query/device-info')) body = '<device-info><is-tv>true</is-tv></device-info>'
+    else if (url.endsWith('/sony/system')) {
+      assert.equal(header['X-Auth-PSK'], 'sample')
+      body = JSON.stringify({ result: [{}, [{ name: 'Confirm', value: 'AQIDBA==' }]] })
+    } else if (url.endsWith('/sony/ircc')) {
+      assert.equal(header['X-Auth-PSK'], 'sample')
+      assert.match(data, /<IRCCCode>AQIDBA==<\/IRCCCode>/)
+      requests.push(method + ' /sony/ircc')
+    } else {
+      requests.push(method + ' ' + url.slice(('http://' + ip).length))
+      if (url.includes(':6095')) body = '{"status":0}'
+    }
+    success({ statusCode: 200, data: body, errMsg: 'request:ok' })
+  },
+}
+const noop = () => {}
+const context = createContext({ wx, console: globalThis.console, setTimeout, clearTimeout,
+  App: noop, Page: noop, Component: noop, getApp: noop, getCurrentPages: () => [] })
+context.global = context
+const modules = new Map()
+function load(path) {
+  if (!modules.has(path)) {
+    const exports = {}
+    modules.set(path, exports)
+    const source = readFileSync(path, 'utf8')
+    runInContext('(function(exports, require){' + source + '\n})', context, { filename: path })(
+      exports, file => load(resolve(dirname(path), file)))
+  }
+  return modules.get(path)
+}
+const vendor = load(resolve(root, 'common/vendor.js'))
+vendor.createSSRApp({}).use(vendor.createPinia())
+const remote = load(resolve(root, 'composables/remote.js')).useRemote()
+async function check(protocol, expected) {
+  requests.length = 0
+  await remote.connect({ protocol, ip, name: 'Test', id: vendor.deviceId(ip, protocol) }, { secret: 'sample' })
+  assert.equal(remote.state.value, 'connected', remote.message.value)
+  for (const key of Object.keys(expected)) {
+    remote.tap(key)
+    await setImmediate()
+    assert.equal(remote.state.value, 'connected', remote.message.value)
+  }
+  assert.deepEqual(requests, Object.values(expected))
+  process.stdout.write(protocol + ': ' + requests.length + ' compiled Mini Program key requests OK (simulated wx)\n')
+}
+await check('tcl', {
+  up: '149>>11', down: '149>>12', left: '149>>13', right: '149>>14', ok: '149>>15', back: '149>>16',
+  menu: '149>>18', home: '149>>19', power: '149>>20', volumeUp: '149>>21', volumeDown: '149>>22',
+  mute: '149>>23', channelUp: '149>>27', channelDown: '149>>28',
+})
+tcp.error({ errMsg: 'permission denied' })
+assert.equal(remote.state.value, 'disconnected')
+assert.match(remote.message.value, /本地网络/)
+const mi = 'GET :6095/controller?action=keyevent&keycode='
+await check('mitv', { up: mi + 'up', down: mi + 'down', left: mi + 'left', right: mi + 'right',
+  ok: mi + 'enter', back: mi + 'back', home: mi + 'home', menu: mi + 'menu',
+  volumeUp: mi + 'volumeup', volumeDown: mi + 'volumedown', power: mi + 'power' })
+assert.equal(vendor.ssdpQueries.includes('roku:ecp'), false)
+assert.equal(vendor.ssdpProtocol('HTTP/1.1 200 OK\r\nST: roku:ecp\r\n'), undefined)
+const before = requests.length
+await remote.connect({ protocol: 'roku', ip, name: 'Disabled', id: vendor.deviceId(ip, 'roku') })
+assert.equal(remote.canSend.value, false)
+remote.tap('ok')
+assert.equal(requests.length, before)
+assert.equal(urls.some(url => url.includes(':8060/')), false)
+assert.doesNotMatch(readFileSync(resolve(root, 'common/vendor.js'), 'utf8'), /\/keypress\//)
+process.stdout.write('WeChat build: Roku ECP unavailable and no keypress endpoint in the bundle\n')
+await check('sony', { ok: 'POST /sony/ircc' })
+remote.disconnect()

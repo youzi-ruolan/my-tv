@@ -5,6 +5,8 @@ import { openPinnedWebSocket, pairingStore, validPairingToken } from './paired-w
 
 const buttons: Partial<Record<Key, string>> = {
   up: 'UP', down: 'DOWN', left: 'LEFT', right: 'RIGHT', ok: 'ENTER', back: 'BACK', home: 'HOME',
+  menu: 'MENU', mute: 'MUTE', input: 'INPUT_HUB',
+  '0': '0', '1': '1', '2': '2', '3': '3', '4': '4', '5': '5', '6': '6', '7': '7', '8': '8', '9': '9',
 }
 const commands: Partial<Record<Key, string>> = {
   power: 'system/turnOff', volumeUp: 'audio/volumeUp', volumeDown: 'audio/volumeDown',

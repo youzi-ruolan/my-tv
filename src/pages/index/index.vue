@@ -8,7 +8,7 @@ import { usePreferences, type Theme } from '../../stores/preferences'
 import { discover, iosLocalNetworkHint, isIOS, networkAPIs, networkInfo } from '../../services/platform'
 import { gatewayAccess, gatewayDiscover, gatewayForgetPairing, gatewayHealth, gatewayStopDiscovery, gatewayURL } from '../../services/gateway'
 import { identifyManualTV } from '../../services/identify'
-import { deviceId, hasTvApprovalPrompt, isLanIP, keyLabels, protocols, usesGateway, type Device, type Key, type Protocol } from '../../../packages/protocol-core'
+import { deviceId, hasTvApprovalPrompt, isLanIP, keyLabels, protocols, rokuEnabled, usesGateway, type Device, type Key, type Protocol } from '../../../packages/protocol-core'
 
 defineOptions({ name: 'RemoteDashboard' })
 
@@ -44,7 +44,7 @@ interface BrandProfile {
   label: string
   preferred: ProtocolChoice
   supported?: readonly ProtocolChoice[]
-  identification?: 'roku' | 'roku-and-android'
+  identification?: 'tcl' | 'hisense'
   autoMode?: string
   hint?: string
   unknown?: string
@@ -53,22 +53,22 @@ const rokuAndAndroid: readonly ProtocolChoice[] = ['auto', 'roku', 'android', 'a
 const androidAndAdb: readonly ProtocolChoice[] = ['android', 'adb']
 const brandProfiles: Record<Brand, BrandProfile> = {
   tcl: {
-    label: 'TCL', preferred: 'auto', supported: rokuAndAndroid, identification: 'roku-and-android',
-    autoMode: '按电视 IP 识别 Roku，或通过已授权网关识别 Android / Google TV。',
-    hint: '雷鸟智屏可尝试电视已开放的 V2 服务或已授权 ADB。Fire TV 暂待适配。',
+    label: 'TCL', preferred: 'tcl', supported: ['tcl', ...rokuAndAndroid], identification: 'tcl',
+    autoMode: '匹配已发现的 TCL+ 或 Android TV。搜不到时请手选协议。',
+    hint: '国行机型可先试 TCL+。Android / Google TV 请选择 V2 并授权网关。Fire TV 暂待适配。',
     unknown: '如果电视使用 Android / Google TV，请选择 V2 并授权网关。使用雷鸟智屏的机型也可检查是否提供已授权 ADB。',
   },
   ffalcon: {
-    label: '雷鸟', preferred: 'android', supported: androidAndAdb,
-    hint: '电视开放 V2 遥控服务时可输入屏幕验证码。支持网络 ADB 的机型也可先在电脑上完成电视授权，再选择「已授权 ADB」。',
+    label: '雷鸟', preferred: 'tcl', supported: ['tcl', ...androidAndAdb],
+    hint: '仅部分固件提供 TCL+。如果电视支持 Android TV 遥控服务，请改选 V2 并授权网关。',
   },
   skyworth: {
     label: '创维', preferred: 'android', supported: androidAndAdb,
     hint: '创维机型开放 Android TV 遥控服务后可配对。使用 ADB 时，需先在电视上授权这台电脑。',
   },
   hisense: {
-    label: '海信', preferred: 'auto', supported: rokuAndAndroid, identification: 'roku',
-    autoMode: '识别已发现的 Android TV 或读取 Roku 设备信息。也可选择电视系统。',
+    label: '海信', preferred: rokuEnabled ? 'auto' : 'android', supported: rokuAndAndroid, identification: 'hisense',
+    autoMode: '匹配已发现的 Android TV。已授权网关可补充搜索 V2。',
     hint: '电视主页显示 VIDAA 时，需等待该系统的遥控适配。',
     unknown: '若电视主页显示 Android TV 或 Google TV，请手动切换到该系统。',
   },
@@ -90,7 +90,7 @@ let canScanQR = false
 canScanQR = true
 // #endif
 const dark = computed(() => preferences.theme === 'dark' || (preferences.theme === 'system' && systemDark.value))
-const saved = computed(() => [...preferences.devices].sort((a, b) =>
+const saved = computed(() => preferences.devices.filter(device => rokuEnabled || device.protocol !== 'roku').sort((a, b) =>
   Number(b.id === preferences.defaultId) - Number(a.id === preferences.defaultId)))
 const found = computed(() => results.value.filter(device => !preferences.devices.some(item => item.id === device.id)))
 const networkLabel = computed(() => {
@@ -119,13 +119,14 @@ const extraKeys: Key[] = ['input', 'rewind', 'forward', 'previous', 'next', 'pla
 const playKey = computed<Key>(() => supports('playPause') ? 'playPause' : supports('play') ? 'play' : 'pause')
 const choice = computed(() => {
   if (form.protocol !== 'auto') return protocols[form.protocol]
-  return { mode: brandProfile.value.autoMode || '读取小米旧版 HTTP 和 Roku 设备信息。其他电视请手动选择。' }
+  return { mode: brandProfile.value.autoMode || '匹配已发现的电视，或读取小米旧版 HTTP 设备信息。其他电视请手动选择。' }
 })
-const protocolEntries = Object.entries(protocols) as [Protocol, typeof protocols[Protocol]][]
+const protocolEntries = Object.entries(protocols).filter(([id]) => rokuEnabled || id !== 'roku') as [Protocol, typeof protocols[Protocol]][]
 const protocolChoices: { id: ProtocolChoice; label: string }[] = [
-  { id: 'auto', label: '自动识别 · 小米 / Roku' },
+  { id: 'auto', label: rokuEnabled ? '自动识别 · 小米 / Roku' : '自动识别 · 已发现设备 / 小米' },
+  { id: 'tcl', label: 'TCL+ · 局域网遥控' },
   { id: 'mitv', label: '小米 · 旧版 HTTP' },
-  { id: 'roku', label: 'Roku TV · ECP' },
+  ...(rokuEnabled ? [{ id: 'roku' as const, label: 'Roku TV · ECP' }] : []),
   { id: 'sony', label: '索尼 · BRAVIA' },
   { id: 'android', label: '安卓 / Google TV · V2' },
   { id: 'samsung', label: '三星 · Tizen' },
@@ -146,7 +147,7 @@ const diag = ref<{ title: string; detail: string }[]>([])
 function supports(key: Key) { return state.value === 'connected' && capabilities.value.keys.includes(key) }
 function changeTab(value: Tab) {
   tab.value = value
-  remote.clearHold()
+  remote.cancelInput()
   if (value !== 'devices' && searching.value) stopScan()
   // #ifdef H5
   window.scrollTo(0, 0)
@@ -209,6 +210,7 @@ function stopScan(note = '搜索已停止。') {
   scanNote.value = note
 }
 function addResult(device: Device) {
+  if (!rokuEnabled && device.protocol === 'roku') return
   if (!results.value.some(item => item.id === device.id)) results.value.push(device)
 }
 function startScan() {
@@ -403,9 +405,9 @@ function updateTheme() {
   // #endif
 }
 function onNetwork({ isConnected, networkType }: { isConnected: boolean; networkType: string }) {
-  if (!isConnected && !demo.value && !['idle', 'disconnected'].includes(state.value)) {
-    remote.disconnect()
-    message.value = '网络已断开。重新连接 Wi‑Fi 后可再次连接电视。'
+  const leftWifi = !browserClient && ['2g', '3g', '4g', '5g'].includes(networkType)
+  if ((!isConnected || leftWifi) && !demo.value && !['idle', 'disconnected'].includes(state.value)) {
+    remote.lostConnection('局域网已断开。重新连接 Wi‑Fi 后可再次连接电视。')
     if (panel.value === 'pair') panel.value = undefined
   }
   network.value = { network: networkType }
@@ -425,11 +427,11 @@ onMounted(async () => {
   network.value = await networkInfo()
   uni.onNetworkStatusChange(onNetwork)
   if (preferences.autoConnect && network.value.network === 'wifi') {
-    const device = preferences.devices.find(item => item.id === (preferences.defaultId || preferences.lastId))
+    const device = saved.value.find(item => item.id === (preferences.defaultId || preferences.lastId))
     if (device && device.protocol !== 'sony' && !usesGateway(device.protocol)) void launch(device, { reconnect: true })
   }
 })
-onHide(() => { remote.clearHold(); if (searching.value) stopScan() })
+onHide(() => { remote.cancelInput(); if (searching.value) stopScan() })
 onUnmounted(() => {
   remote.disconnect()
   stopScan()
@@ -468,9 +470,9 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
         <template v-if="tab === 'devices'">
           <view class="hero">
             <view class="hero-copy">
-              <text class="hero-tag"><text class="status-dot" /> 同一 Wi‑Fi，直接连接</text>
+              <text class="hero-tag"><text class="status-dot" /> 同一 Wi‑Fi，局域网遥控</text>
               <text class="hero-title">查找附近的电视</text>
-              <text class="hero-detail">手机和电视连上同一 Wi‑Fi，就可以开始连接。</text>
+              <text class="hero-detail">请先打开电视并连接同一 Wi‑Fi。部分机型需电脑网关。</text>
               <button role="button" tabindex="0" class="btn hero-button" @click="startScan"><Icon :name="searching ? 'close' : 'scan'" :size="19" />{{ searching ? '停止搜索' : '搜索电视' }}</button>
             </view>
             <image class="hero-art" src="/static/television.svg" mode="aspectFit" aria-hidden="true" />
@@ -596,7 +598,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
             <view class="card settings-card">
               <text class="card-title">关于极简遥控</text>
               <button role="button" tabindex="0" v-for="item in ([['gateway', 'link'], ['diagnostics', 'diagnostics'], ['compatibility', 'devices'], ['privacy', 'shield']] as const)" :key="item[0]" class="tool-row" @click="open(item[0])"><view class="tile-icon"><Icon :name="item[1]" :size="20" /></view><view class="tool-copy"><text class="row-title">{{ formTitles[item[0]] }}</text></view><Icon name="arrow" :size="16" /></button>
-              <text class="muted version">UniRemote 0.4.3</text>
+              <text class="muted version">UniRemote 0.5.0</text>
             </view>
           </view>
         </template>

@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 import type { Capabilities, Device, Key } from '../../packages/protocol-core'
-import { hasTvApprovalPrompt, isLanIP, usesGateway } from '../../packages/protocol-core'
+import { hasTvApprovalPrompt, isKey, isLanIP, usesGateway } from '../../packages/protocol-core'
 import { TvError } from '../../packages/protocol-core/http'
 import { lanRequestError } from './platform'
 
@@ -48,6 +48,9 @@ export async function authorizeGateway(address: string, code: string) {
   const url = gatewayURL(address)
   if (!url) throw new TvError('请输入局域网网关地址，例如 192.168.1.8:5373。')
   const result = await call<{ token: string }>('/api/auth', { code }, url, '')
+  if (typeof result?.token !== 'string' || !/^[a-f0-9]{64}$/.test(result.token)) {
+    throw new TvError('未收到有效的网关授权，请检查网关地址。', 'network')
+  }
   gatewayAccess.address = url
   gatewayAccess.token = result.token
 }
@@ -56,26 +59,37 @@ export async function gatewayHealth(address: string) {
   if (!url) throw new TvError('网关地址格式不正确。')
   return call<{ service: string; protocols?: string[] }>('/health', undefined, url, '', 5000)
 }
+function checkConnection(result: GatewayResult, allowPairing: boolean) {
+  if (allowPairing && result?.status === 'pairing') return result
+  const keys = result?.capabilities?.keys
+  if (result?.status !== 'connected' || !Array.isArray(keys) || !keys.length || !keys.every(isKey)) {
+    throw new TvError('网关未确认已连接或未返回有效的遥控按键。请检查网关版本。', 'network')
+  }
+  return result
+}
 export async function gatewayConnect(device: Device, secret: string) {
-  if (device.protocol === 'webos') {
+  if (device.protocol === 'webos' || device.protocol === 'tcl') {
     const health = await gatewayHealth(gatewayAccess.address)
-    if (!health.protocols?.includes('webos')) {
-      throw new TvError('请将电脑网关更新到 0.4.0 或更新版本，再连接 LG 电视。', 'unsupported')
+    if (!health?.protocols?.includes(device.protocol)) {
+      throw new TvError(device.protocol === 'tcl' ? 'TCL+ 需要 0.5.0 或更新的电脑网关。'
+        : '请将电脑网关更新到 0.4.0 或更新版本，再连接 LG 电视。', 'unsupported')
     }
   }
-  return call<GatewayResult>('/api/devices/probe', { ip: device.ip, protocol: device.protocol, port: device.port,
+  const result = await call<GatewayResult>('/api/devices/probe', { ip: device.ip, protocol: device.protocol, port: device.port,
     ...(secret ? { secret } : {}) }, undefined, undefined, hasTvApprovalPrompt(device.protocol) ? 50000 : undefined)
+  return checkConnection(result, device.protocol === 'android')
 }
 export async function identifyThroughGateway(ip: string, rokuOnly = false) {
   const result = await call<{ protocol: string }>('/api/devices/identify', { ip, ...(rokuOnly ? { rokuOnly } : {}) })
   if (result.protocol !== 'roku' && (rokuOnly || result.protocol !== 'mitv')) throw new TvError('网关未识别出可直连协议。', 'unsupported')
   return result.protocol
 }
-export function gatewayPair(device: Device, code: string) {
-  return call<GatewayResult>('/api/devices/' + encodeURIComponent(device.id) + '/pair', { code })
+export async function gatewayPair(device: Device, code: string) {
+  return checkConnection(await call<GatewayResult>('/api/devices/' + encodeURIComponent(device.id) + '/pair', { code }), false)
 }
 export async function gatewayKey(device: Device, key: Key) {
-  await call('/api/devices/' + encodeURIComponent(device.id) + '/keys', { key })
+  const reply = await call<{ status: string }>('/api/devices/' + encodeURIComponent(device.id) + '/keys', { key }, undefined, undefined, 5500)
+  if (reply?.status !== 'sent') throw new TvError('网关未确认指令已发送，请检查连接。', 'network')
 }
 export function gatewayDisconnect(device: Device) {
   return call('/api/devices/' + encodeURIComponent(device.id) + '/disconnect', {})

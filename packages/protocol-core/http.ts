@@ -1,5 +1,5 @@
 import type { Capabilities, Device, Key, TVAdapter } from './index'
-import { isLanIP } from './index'
+import { isLanIP, rokuEnabled } from './index'
 
 interface RequestOptions {
   method?: 'GET' | 'POST'
@@ -47,6 +47,13 @@ function parseObject(text: string): Record<string, unknown> {
   } catch { /* Device may have returned a non-protocol response. */ }
   throw new TvError('收到响应，但内容不符合所选协议。', 'unsupported')
 }
+function checkMiStatus(result: Record<string, unknown>) {
+  const status = result.status
+  if (status !== undefined && ![0, 200, '0', '200', 'ok', 'OK'].includes(status as string | number)) {
+    const auth = [401, 403, '401', '403'].includes(status as string | number)
+    throw new TvError(auth ? '小米电视未授权，请检查电视控制权限。' : '小米电视拒绝了请求，请检查电视状态。', auth ? 'auth' : 'response')
+  }
+}
 export function createHttpAdapter(device: Device, request: Http, secret = ''): TVAdapter {
   const origin = 'http://' + device.ip + (device.protocol === 'roku' ? ':8060' : device.protocol === 'mitv' ? ':6095' : '')
   let mapping: Partial<Record<Key, string>> = {}
@@ -54,6 +61,7 @@ export function createHttpAdapter(device: Device, request: Http, secret = ''): T
     async connect(): Promise<Capabilities> {
       mapping = {}
       if (device.protocol === 'roku') {
+        if (!rokuEnabled) throw new TvError('微信版不支持 Roku 遥控。', 'unsupported')
         const body = requireSuccess(await request(origin + '/query/device-info'), rokuAuthHint)
         if (!/<device-info[\s>]/.test(body)) throw new TvError('该地址未返回 Roku 设备信息。', 'unsupported')
         const isTV = /<is-tv>true<\/is-tv>/.test(body)
@@ -63,6 +71,7 @@ export function createHttpAdapter(device: Device, request: Http, secret = ''): T
         }
       } else if (device.protocol === 'mitv') {
         const response = parseObject(requireSuccess(await request(origin + '/general?action=getVolum')))
+        checkMiStatus(response)
         let nested: unknown = response.data
         if (typeof nested === 'string') {
           try { nested = JSON.parse(nested) as unknown } catch { nested = undefined }
@@ -108,14 +117,14 @@ export function createHttpAdapter(device: Device, request: Http, secret = ''): T
       const code = mapping[key]
       if (!code) throw new TvError('此设备未提供该按键。', 'unsupported')
       if (device.protocol === 'roku') {
-        requireSuccess(await request(origin + '/keypress/' + code, { method: 'POST' }), rokuAuthHint)
+        if (!rokuEnabled) throw new TvError('微信版不支持 Roku 遥控。', 'unsupported')
+        const body = requireSuccess(await request(origin + '/keypress/' + code, { method: 'POST' }), rokuAuthHint)
+        if (/<(?:!doctype|html|error)\b/i.test(body)) throw new TvError('Roku 返回了异常页面，请重新连接。', 'network')
       } else if (device.protocol === 'mitv') {
         const body = requireSuccess(await request(origin + '/controller?action=keyevent&keycode=' + code))
-        if (body.trim().startsWith('{')) {
-          const result = parseObject(body)
-          if (typeof result.status === 'number' && result.status !== 0 && result.status !== 200) {
-            throw new TvError('电视拒绝了该按键（' + result.status + '）。')
-          }
+        if (body.trim().startsWith('{')) checkMiStatus(parseObject(body))
+        else if (body.trim() && !/^(?:ok|success|0|200)$/i.test(body.trim())) {
+          throw new TvError('未收到有效的小米遥控响应，请检查电视连接。', 'network')
         }
       } else {
         const body = requireSuccess(await request(origin + '/sony/ircc', {
@@ -125,6 +134,7 @@ export function createHttpAdapter(device: Device, request: Http, secret = ''): T
           body: '<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:X_SendIRCC xmlns:u="urn:schemas-sony-com:service:IRCC:1"><IRCCCode>' + code + '</IRCCCode></u:X_SendIRCC></s:Body></s:Envelope>',
         }))
         if (/<(?:\w+:)?Fault[\s>]/.test(body)) throw new TvError('电视拒绝了该按键。')
+        if (/<(?:!doctype|html)\b/i.test(body)) throw new TvError('索尼电视返回了异常页面，请重新连接。', 'network')
       }
     },
     disconnect() { mapping = {} },
@@ -133,7 +143,8 @@ export function createHttpAdapter(device: Device, request: Http, secret = ''): T
 
 export async function identifyDirectProtocol(ip: string, request: Http, rokuOnly = false): Promise<'mitv' | 'roku'> {
   if (!isLanIP(ip)) throw new TvError('请输入电视的局域网 IPv4 地址。')
-  const candidates = rokuOnly ? ['roku'] as const : ['mitv', 'roku'] as const
+  const candidates: ('mitv' | 'roku')[] = rokuOnly ? [] : ['mitv']
+  if (rokuEnabled) candidates.push('roku')
   for (const protocol of candidates) {
     const adapter = createHttpAdapter({ ip, protocol, name: '', id: '' }, request)
     try {
@@ -143,6 +154,7 @@ export async function identifyDirectProtocol(ip: string, request: Http, rokuOnly
       if (!(cause instanceof TvError) || cause.code === 'auth') throw cause
     } finally { adapter.disconnect() }
   }
+  if (!rokuEnabled) throw new TvError('未发现匹配的控制协议。请检查电视 IP，或手动选择电视系统。', 'unsupported')
   if (rokuOnly) throw new TvError('未识别到 Roku TV。请确认电视开机、IP 正确且允许移动应用控制。', 'unsupported')
   throw new TvError('未识别到小米旧版 HTTP 或 Roku ECP。请检查电视 IP；索尼 BRAVIA、Android TV 和已授权 ADB 请在控制协议中选择。', 'unsupported')
 }

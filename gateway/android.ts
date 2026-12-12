@@ -144,11 +144,11 @@ class Channel {
     this.failure = error
     for (const waiting of this.pending.splice(0)) { clearTimeout(waiting.timer); waiting.reject(error) }
   }
-  send(data: object) {
-    if (this.socket.destroyed || !this.socket.writable || this.socket.writableLength > 65536) {
+  send(data: object, done?: (error?: Error | null) => void) {
+    if (this.failure || this.socket.destroyed || !this.socket.writable || this.socket.writableLength > 65536) {
       throw new TvError('电视控制连接已断开，请重新连接。', 'network')
     }
-    this.socket.write(this.type.encodeDelimited(this.type.create(data)).finish())
+    this.socket.write(this.type.encodeDelimited(this.type.create(data)).finish(), done)
   }
   next(timeout = 4500) {
     if (this.failure) return Promise.reject(this.failure)
@@ -266,7 +266,13 @@ export class AndroidTV {
   }
   async sendKey(key: Key) {
     if (!this.control || !this.capabilities.keys.includes(key)) throw new TvError('电视控制通道未就绪。', 'network')
-    this.control.send({ input: { code: androidKeys[key], direction: 3 } })
+    const control = this.control
+    await new Promise<void>((resolve, reject) => {
+      control.send({ input: { code: androidKeys[key], direction: 3 } }, error => {
+        if (error) reject(new TvError('电视连接中断，按键写入失败，请重新连接。', 'network'))
+        else resolve()
+      })
+    })
   }
   close() {
     if (this.pairing) {

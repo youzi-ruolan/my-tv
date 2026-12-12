@@ -9,12 +9,14 @@ import { isLanIP } from '../packages/protocol-core'
 import { ssdpProtocol, ssdpTargets } from '../packages/protocol-core/ssdp'
 import { createWebOsAdapter } from '../gateway/webos'
 
-it('recognizes the LG and Roku discovery replies and ignores unrelated packets', () => {
+it('recognizes LG, Roku, Samsung and Sony discovery replies and ignores unrelated packets', () => {
   for (const [protocol, target] of Object.entries(ssdpTargets)) {
     expect(ssdpProtocol('HTTP/1.1 200 OK\r\nST: ' + target + '\r\n\r\n')).toBe(protocol)
   }
   expect(ssdpProtocol('NOTIFY * HTTP/1.1\r\nST: roku:ecp\r\n')).toBeUndefined()
   expect(ssdpProtocol('HTTP/1.1 200 OK\r\nST: ssdp:all\r\n')).toBeUndefined()
+  expect(ssdpProtocol('HTTP/1.1 200 OK\r\nsT: urn:samsung.com:service:MainTVAgent2:1\r\n')).toBe('samsung')
+  expect(ssdpProtocol('HTTP/1.1 200 OK\r\nST: urn:schemas-sony-com:service:scalarwebapi:1\r\n')).toBe('sony')
 })
 
 it('pairs through the TV prompt, opens its secure button socket and reuses its own pairing key', async ({ skip }) => {
@@ -80,11 +82,16 @@ it('pairs through the TV prompt, opens its secure button socket and reuses its o
       expect((await adapter.connect()).keys).toEqual(expect.arrayContaining(['ok', 'volumeUp', 'home', 'power']))
       expect(registrations[2]).toMatchObject({ pairingType: 'PROMPT', manifest: { permissions: expect.arrayContaining(['CONTROL_MOUSE_AND_KEYBOARD']) } })
       expect(registrations[2].manifest).not.toHaveProperty('signed')
-      await adapter.sendKey('ok')
+      for (const key of ['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'menu', 'mute', 'input', '0', '7'] as const) {
+        await adapter.sendKey(key)
+      }
       await adapter.sendKey('volumeUp')
+      await adapter.sendKey('volumeDown')
+      await adapter.sendKey('play')
       await adapter.sendKey('power')
-      await vi.waitFor(() => expect(frames).toEqual(['type:button\nname:ENTER\n\n']))
-      expect(commands).toEqual(['ssap://audio/volumeUp', 'ssap://system/turnOff'])
+      const names = ['UP', 'DOWN', 'LEFT', 'RIGHT', 'ENTER', 'BACK', 'HOME', 'MENU', 'MUTE', 'INPUT_HUB', '0', '7']
+      await vi.waitFor(() => expect(frames).toEqual(names.map(name => 'type:button\nname:' + name + '\n\n')))
+      expect(commands).toEqual(['ssap://audio/volumeUp', 'ssap://audio/volumeDown', 'ssap://media.controls/play', 'ssap://system/turnOff'])
       adapter.disconnect()
       await adapter.connect()
       expect(registrations[3]['client-key']).toBe('tested-client-key')

@@ -66,11 +66,14 @@ it('honors TV authorization and pins its certificate before reusing the saved to
     expect(tv.commands).toEqual([])
     tv.allow()
     expect((await adapter.connect()).keys).toContain('ok')
-    await adapter.sendKey('ok')
-    await vi.waitFor(() => expect(tv.commands).toEqual([{
+    for (const key of ['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'volumeUp', 'volumeDown', 'mute', 'play'] as const) {
+      await adapter.sendKey(key)
+    }
+    const codes = ['UP', 'DOWN', 'LEFT', 'RIGHT', 'ENTER', 'RETURN', 'HOME', 'VOLUP', 'VOLDOWN', 'MUTE', 'PLAY']
+    await vi.waitFor(() => expect(tv.commands).toEqual(codes.map(code => ({
       method: 'ms.remote.control',
-      params: { Cmd: 'Click', DataOfCmd: 'KEY_ENTER', Option: 'false', TypeOfRemote: 'SendRemoteKey' },
-    }]))
+      params: { Cmd: 'Click', DataOfCmd: 'KEY_' + code, Option: 'false', TypeOfRemote: 'SendRemoteKey' },
+    }))))
     expect(Buffer.from(tv.requests[1].get('name')!, 'base64').toString()).toBe('UniRemote')
     adapter.disconnect()
     await adapter.connect()

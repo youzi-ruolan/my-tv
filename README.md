@@ -10,7 +10,9 @@
 
 Windows x64 电脑解压 `dist/UniRemote-Windows-x64.zip`，双击「启动手机遥控.cmd」。这个包自带运行环境。手机与电脑连接同一家庭 Wi-Fi，用手机相机扫描窗口二维码打开网页，也可在小程序的「局域网网关」中扫码授权。便携包默认端口为 5383，网关窗口需保持打开。
 
-输入窗口的 8 位授权码后，可搜索电视或手动填写电视 IP。通用「自动识别」读取小米旧版和 Roku 的设备信息。选择 TCL 后，也会通过已授权网关匹配同一 IP 的 Android TV 遥控服务。Sony BRAVIA、Android TV、三星 Tizen、LG webOS 和已授权 ADB 可以手动选择。支持直连的电视在微信小程序中可以直接使用，手机浏览器通过电脑网关转发指令。
+微信小程序里，TCL 和雷鸟默认尝试 TCL+ 直连，适用于开启了兼容局域网遥控服务的固件。使用 Android TV 或 Google TV 时请手动选 V2。使用网页或网关协议时，先输入电脑窗口的 8 位授权码。小程序、电视、电脑网关应接入同一可信局域网。
+
+「自动识别」优先匹配相同 IP 的发现记录，也可以读取小米旧版设备信息。选择海信或 TCL 后，仅尝试与品牌匹配的协议。已授权的网关可补充查找同 IP 的电视。手动选择协议可以跳过自动识别。微信构建已停用 Roku ECP。
 
 ## 从源码构建
 
@@ -19,6 +21,8 @@ Windows x64 电脑解压 `dist/UniRemote-Windows-x64.zip`，双击「启动手�
 ```powershell
 pnpm install --frozen-lockfile
 pnpm build:mp-weixin
+pnpm check:mp-weixin
+pnpm test:mp-weixin
 ```
 
 在微信开发者工具导入 `dist/build/mp-weixin`。本地预览使用测试项目，手机预览和发布时在 `src/manifest.json` 的 `mp-weixin.appid` 配置自己的 AppID，然后重新构建。保留开发工具的 URL 校验。可先点击「试用遥控器」，检查按键界面和设置。
@@ -27,19 +31,19 @@ pnpm build:mp-weixin
 
 | 电视或系统 | 入口 | 前置条件 |
 | --- | --- | --- |
+| TCL、雷鸟固件（试验性） | 搜索或手动添加 → TCL / 雷鸟 → TCL+ · 局域网遥控 | 电视提供兼容的 TCL+ 服务，小程序可直连。网页需 0.5.0 或更高版本网关 |
 | 小米旧版固件 | 手动添加 → 小米 · 旧版 HTTP | 电视开放 6095 HTTP 服务 |
-| TCL Roku TV、Roku 设备 | 搜索或手动添加 → TCL → Roku TV · ECP | 启用电视的移动应用控制。Roku 设备类型决定可用按键 |
+| Roku 设备 | 仅保留协议测试 | [Roku ECP 文档](https://developer.roku.com/dev/docs/external-control-api)明确限制第三方平台发送命令，不能作为公开发布卖点 |
 | TCL / 雷鸟 Android TV 或 Google TV | 手动添加 → TCL 或雷鸟 → 安卓 / Google TV · V2 | 网关在线，电视开放 V2 遥控服务，首次输入电视验证码 |
-| TCL 雷鸟智屏 / 雷鸟厂商固件 | 电视开放 V2 时可尝试 V2，支持网络 ADB 的机型可选择「已授权 ADB」 | 以实际固件的服务与授权为准。ADB 需先在电脑完成授权并显式启用网关的 ADB 功能 |
 | 索尼 BRAVIA | 手动添加 → 索尼 · BRAVIA | 在电视 IP 控制设置中配置 PSK，且机型支持 REST / IRCC |
 | Android TV、Google TV | 搜索或手动添加 → 安卓 / Google TV · V2 | 网关在线，电视具备 Android TV Remote Service V2，首次输入电视验证码 |
 | 三星 Tizen | 手动添加 → 三星 · Tizen | 0.3.0 网关在线，电视开放 8002 遥控服务，首次在电视上允许连接 |
 | LG webOS | 搜索或手动添加 → LG · webOS | 0.4.0 网关在线，电视开放 3001 遥控服务，首次在电视上允许配对 |
 | 创维 Android TV、Google TV | 手动添加 → 创维 → 安卓 / Google TV · V2 | 网关在线，电视开放 Remote Service V2，首次输入电视验证码 |
 | 创维 A7M_EEB 等已授权 ADB 机型 | 手动添加 → 创维 → 已授权 ADB | 电脑端 ADB 已显示为 `device`，网关显式启用 ADB |
-| 海信 Roku / Google TV | 手动添加 → 海信，按电视系统选择 Roku TV 或安卓 / Google TV · V2 | Roku 允许移动应用控制，Google TV 需网关和 V2 配对 |
+| 海信 Android TV / Google TV | 手动添加 → 海信 → 安卓 / Google TV · V2 | 需网关及 V2 服务。海信 VIDAA 原生协议尚未实现 |
 
-上表列出代码实现覆盖范围。具体机型和微信客户端的验证状态见 [兼容性与真机清单](docs/compatibility.md)。
+上表列出代码实现覆盖范围。具体机型和微信客户端的验证状态见 [兼容性与真机清单](docs/compatibility.md) 和 [0.5.0 测试报告](docs/verification-0.5.0.md)。
 
 ## 局域网网关
 

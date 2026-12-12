@@ -3,6 +3,7 @@ import { allKeys, keyLabels, type Capabilities, type Device, type Key } from '..
 import { createHttpAdapter, TvError } from '../../packages/protocol-core/http'
 import { authorizeGateway, gatewayConnect, gatewayDisconnect, gatewayKey, gatewayPair, shouldUseGateway } from '../services/gateway'
 import { http } from '../services/platform'
+import { wechatTcl } from '../services/tcl'
 import { usePreferences } from '../stores/preferences'
 
 type State = 'idle' | 'connecting' | 'pairing' | 'connected' | 'reconnecting' | 'disconnected' | 'unsupported' | 'error'
@@ -29,6 +30,7 @@ export function useRemote() {
   let active: { send: (key: Key) => Promise<void>; close: () => void } | undefined
   let repeat: ReturnType<typeof setTimeout> | undefined
   let busy = false
+  const waiting: { key: Key; expires: number }[] = []
   let gatewayIdle = Promise.resolve()
   function sequenceGateway<T>(operation: () => Promise<T>): Promise<T> {
     const result = gatewayIdle.then(operation)
@@ -43,10 +45,15 @@ export function useRemote() {
     holdGeneration++
     if (suppressedTap) suppressedTap.until = Date.now() + 450
   }
-  function disconnect() {
+  function cancelInput() {
     clearHold()
+    waiting.length = 0
     suppressedTap = undefined
+  }
+  function disconnect() {
+    cancelInput()
     generation++
+    busy = false
     active?.close()
     active = undefined
     current.value = undefined
@@ -55,6 +62,14 @@ export function useRemote() {
     state.value = 'disconnected'
     capabilities.value = { keys: [] }
     message.value = ''
+  }
+  function lostConnection(reason: string) {
+    const device = current.value
+    const replacement = pendingReplacement.value
+    disconnect()
+    current.value = device
+    pendingReplacement.value = replacement
+    message.value = reason
   }
   function connected(device: Device, result: Capabilities, model?: string) {
     state.value = 'connected'
@@ -89,10 +104,12 @@ export function useRemote() {
         else if (result.capabilities) connected(device, result.capabilities, result.model)
         else throw new TvError('网关未返回设备能力。')
       } else {
-        const adapter = createHttpAdapter(device, http, secret)
+        const adapter = device.protocol === 'tcl'
+          ? wechatTcl(device.ip, reason => { if (attempt === generation) lostConnection(reason.message) })
+          : createHttpAdapter(device, http, secret)
+        active = { send: key => adapter.sendKey(key), close: () => adapter.disconnect() }
         const result = await adapter.connect()
         if (attempt !== generation) { adapter.disconnect(); return }
-        active = { send: key => adapter.sendKey(key), close: () => adapter.disconnect() }
         connected(device, result)
       }
     } catch (error) {
@@ -138,25 +155,40 @@ export function useRemote() {
       close() {},
     }
   }
-  async function send(key: Key) {
-    if (busy || !active || !canSend.value || !capabilities.value.keys.includes(key)) return
+  async function send(key: Key, fromHold = false) {
+    if (!active || !canSend.value || !capabilities.value.keys.includes(key)) return
+    if (busy) {
+      // Long presses already repeat on a timer. Never defer a power toggle.
+      if (fromHold) return
+      if (waiting.length >= 4 || key === 'power') {
+        message.value = '操作较快，本次按键未发送。'
+        return
+      }
+      waiting.push({ key, expires: Date.now() + 650 })
+      return
+    }
     const attempt = generation
     busy = true
     try {
       await active.send(key)
       if (attempt !== generation) return
-      message.value = demo.value ? '演示按键 · ' + keyLabels[key] : '指令已发送 · ' + keyLabels[key]
+      message.value = (demo.value ? '演示按键 · ' : current.value?.protocol === 'tcl' ? '指令已提交 · ' : '指令已发送 · ') + keyLabels[key]
     } catch (error) {
       if (attempt !== generation) return
-      clearHold()
+      cancelInput()
       message.value = error instanceof Error ? error.message : '发送失败，请重新连接。'
       if (error instanceof TvError && ['network', 'auth', 'session'].includes(error.code)) {
-        state.value = 'disconnected'
-        active.close()
-        active = undefined
+        lostConnection(message.value)
       }
     } finally {
-      busy = false
+      if (attempt === generation) {
+        busy = false
+        const next = waiting.shift()
+        if (next && next.expires < Date.now()) {
+          waiting.length = 0
+          message.value = '响应较慢，已取消排队按键，请重新操作。'
+        } else if (next) void send(next.key)
+      }
     }
   }
   function press(key: Key) {
@@ -168,7 +200,7 @@ export function useRemote() {
     const tick = async () => {
       if (attempt !== holdGeneration) return
       suppressedTap = { key, until: Infinity }
-      await send(key)
+      await send(key, true)
       if (attempt === holdGeneration) repeat = setTimeout(tick, 180)
     }
     repeat = setTimeout(tick, 330)
@@ -180,5 +212,5 @@ export function useRemote() {
     void send(key)
   }
   return { state, current, pendingReplacement, demo, capabilities, message, duration, demoVolume, demoMuted, demoPower,
-    canSend, connect, disconnect, pair, startDemo, press, clearHold, tap, authorizeGateway }
+    canSend, connect, disconnect, lostConnection, pair, startDemo, press, clearHold, cancelInput, tap, authorizeGateway }
 }

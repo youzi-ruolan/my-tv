@@ -1,5 +1,6 @@
 import { deviceId, isLanIP, protocols, type Device } from '../../packages/protocol-core'
-import { ssdpProtocol, ssdpQuery, ssdpTargets } from '../../packages/protocol-core/ssdp'
+import { ssdpProtocol, ssdpQuery, ssdpQueries } from '../../packages/protocol-core/ssdp'
+import { isTclAdvertisement, tclDiscoveryPort, tclDiscoveryQuery } from '../../packages/protocol-core/tcl'
 import { TvError, type Http } from '../../packages/protocol-core/http'
 
 export const iosLocalNetworkHint = 'iPhone：打开「设置 → 隐私与安全性 → 本地网络」，允许微信访问，然后回到小程序。'
@@ -71,6 +72,7 @@ export function discover(
   let mdns = false
   let stopped = false
   let socket: WechatMiniprogram.UDPSocket | undefined
+  let tcl: WechatMiniprogram.UDPSocket | undefined
   const onFound: WechatMiniprogram.OnLocalServiceFoundCallback = ({ ip, port, serviceName, serviceType }) => {
     if (stopped || !ip || !isLanIP(ip)) return
     if (serviceType.startsWith('_uniremote.')) {
@@ -84,6 +86,7 @@ export function discover(
     stopped = true
     clearTimeout(timer)
     socket?.close()
+    tcl?.close()
     if (mdns) {
       wx.offLocalServiceFound(onFound)
       wx.stopLocalServiceDiscovery({})
@@ -103,8 +106,21 @@ export function discover(
         }
       })
       socket.bind()
-      for (const target of Object.values(ssdpTargets)) socket.send({ address: '239.255.255.250', port: 1900, message: ssdpQuery(target) })
+      for (const target of ssdpQueries) socket.send({ address: '239.255.255.250', port: 1900, message: ssdpQuery(target) })
     } catch { socket?.close(); socket = undefined }
+    // Some TVs reply to 6537 instead of the source port. Keep SSDP independent.
+    try {
+      tcl = wx.createUDPSocket()
+      tcl.onError(() => { tcl?.close(); tcl = undefined })
+      tcl.onMessage(({ remoteInfo, message }) => {
+        const ip = remoteInfo.address
+        if (stopped || !isLanIP(ip)) return
+        const prefix = typeof message === 'string' ? message : String.fromCharCode(...new Uint8Array(message).subarray(0, 320))
+        if (isTclAdvertisement(prefix)) found({ id: deviceId(ip, 'tcl'), ip, protocol: 'tcl', name: protocols.tcl.label })
+      })
+      tcl.bind(tclDiscoveryPort)
+      tcl.send({ address: '255.255.255.255', port: tclDiscoveryPort, message: tclDiscoveryQuery() })
+    } catch { tcl?.close(); tcl = undefined }
   }
   async function scanServices() {
     if (typeof wx.startLocalServiceDiscovery !== 'function') return false

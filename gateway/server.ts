@@ -15,6 +15,7 @@ import { AndroidTV, forgetCredentials } from './android'
 import { startDiscovery, type Discovery } from './discovery'
 import { createSamsungAdapter, forgetSamsung } from './samsung'
 import { createWebOsAdapter } from './webos'
+import { gatewayTcl } from './tcl'
 import { pairingStore } from './paired-websocket'
 
 const exec = promisify(execFile)
@@ -114,7 +115,7 @@ export async function createGateway(options: { directory?: string; web?: string;
     return { status: 'sent' }
   }
   app.get('/health', async () => ({
-    service: 'UniRemote', version: '0.4.3',
+    service: 'UniRemote', version: '0.5.0',
     protocols: Object.keys(protocols).filter(protocol => protocol !== 'adb' || options.adb),
   }))
   app.post('/api/auth', async request => {
@@ -173,8 +174,8 @@ export async function createGateway(options: { directory?: string; web?: string;
         handle.key = key => android.sendKey(key)
         handle.close = () => android.close()
         result = await android.start()
-      } else if (hasTvApprovalPrompt(protocol)) {
-        const adapter = protocol === 'samsung'
+      } else if (protocol === 'tcl' || hasTvApprovalPrompt(protocol)) {
+        const adapter = protocol === 'tcl' ? gatewayTcl(ip) : protocol === 'samsung'
           ? createSamsungAdapter(ip, directory, protocols.samsung.port)
           : createWebOsAdapter(ip, directory, protocols.webos.port)
         handle.key = key => adapter.sendKey(key)

@@ -93,9 +93,15 @@ it('pairs by an independently derived TV code and reconnects using stored creden
     expect(verified).toBe(true)
     tv.close()
     expect(await restarted.start()).toMatchObject({ status: 'connected' })
-    const received = new Promise(resolve => { keyReceived = resolve })
-    await restarted.sendKey('ok')
-    expect(await received).toEqual({ code: 23, direction: 3 })
+    const expected = { up: 19, down: 20, left: 21, right: 22, ok: 23, back: 4, home: 3,
+      volumeUp: 24, volumeDown: 25, mute: 164, playPause: 85 }
+    for (const key of Object.keys(expected) as (keyof typeof expected)[]) {
+      const received = new Promise(resolve => { keyReceived = resolve })
+      await restarted.sendKey(key)
+      expect(await received).toEqual({ code: expected[key], direction: 3 })
+    }
+    restarted.close()
+    await expect(restarted.sendKey('ok')).rejects.toMatchObject({ code: 'network' })
   } finally {
     tv.close()
     restarted.close()

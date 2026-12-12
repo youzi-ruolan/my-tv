@@ -57,6 +57,18 @@ describe('Protocol adapters', () => {
     const adapter = createHttpAdapter(device('mitv'), async () => ({ status: 200, text: '{"app":"router"}' }))
     await expect(adapter.connect()).rejects.toThrow('未识别')
   })
+  it('rejects MiTV error statuses even when the HTTP status is 200 and a volume is present', async () => {
+    const request = vi.fn<Http>()
+      .mockResolvedValueOnce({ status: 200, text: '{"status":"403","volume":12}' })
+      .mockResolvedValueOnce({ status: 200, text: '{"status":"0","volume":12}' })
+      .mockResolvedValueOnce({ status: 200, text: '{"status":"500"}' })
+      .mockResolvedValueOnce({ status: 200, text: '<html>login</html>' })
+    const adapter = createHttpAdapter(device('mitv'), request)
+    await expect(adapter.connect()).rejects.toMatchObject({ code: 'auth' })
+    await adapter.connect()
+    await expect(adapter.sendKey('up')).rejects.toMatchObject({ code: 'response' })
+    await expect(adapter.sendKey('ok')).rejects.toMatchObject({ code: 'network' })
+  })
   it('checks Roku capability and posts ECP keypresses', async () => {
     const request = vi.fn<Http>().mockResolvedValueOnce({ status: 200, text: '<device-info><is-tv>true</is-tv></device-info>' })
       .mockResolvedValue({ status: 200, text: '' })

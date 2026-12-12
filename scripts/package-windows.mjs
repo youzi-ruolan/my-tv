@@ -11,7 +11,7 @@ const root = process.cwd()
 const staging = await mkdtemp(join(tmpdir(), 'uniremote-release-'))
 const output = resolve('dist/UniRemote-Windows-x64.zip')
 const temporaryZip = output + '.' + randomUUID() + '.tmp'
-const runtime = ['fastify', '@fastify/websocket', 'bonjour-service', 'qrcode', 'protobufjs', 'node-forge', 'ws']
+const runtime = ['fastify', '@fastify/websocket', 'bonjour-service', 'qrcode', 'protobufjs', 'node-forge', 'ws', '@noble/ciphers']
 try {
   const dependencies = {}
   for (const name of runtime) {

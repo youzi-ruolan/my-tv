@@ -1,4 +1,10 @@
+// The WeChat build must not send ECP commands from a third-party mobile client.
+// Retain the protocol in the local simulator and its test suite.
+declare const __ROKU_ENABLED__: boolean
+export const rokuEnabled = typeof __ROKU_ENABLED__ === 'undefined' || __ROKU_ENABLED__
+
 export const protocols = {
+  tcl: { label: 'TCL+ 局域网', mode: '小程序直连 · 试验性支持，需电视开启 TCL+ 局域网遥控', port: 6553 },
   mitv: { label: '小米 HTTP', mode: '小程序直连', port: 6095 },
   roku: { label: 'Roku ECP', mode: '小程序直连', port: 8060 },
   sony: { label: 'Sony BRAVIA', mode: '小程序直连 · PSK', port: 80 },
