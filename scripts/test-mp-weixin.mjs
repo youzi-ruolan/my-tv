@@ -92,8 +92,9 @@ const wx = {
   },
 }
 const noop = () => {}
+let nativePage
 const context = createContext({ wx, console: globalThis.console, setTimeout, clearTimeout,
-  App: noop, Page: noop, Component: noop, getApp: noop, getCurrentPages: () => [] })
+  App: noop, Page: noop, Component: options => { nativePage = options }, getApp: noop, getCurrentPages: () => [] })
 context.global = context
 const modules = new Map()
 function load(path) {
@@ -160,3 +161,28 @@ for (const key of ['home', 'volumeUp', 'volumeDown', 'mute']) {
 assert.deepEqual(requests, ['<DesiredVolume>20', '<DesiredVolume>18', '<DesiredMute>1'])
 process.stdout.write('DLNA: simulated wx discovery, 3 media keys OK, Home blocked\n')
 remote.disconnect()
+
+// Verify uni-app actually registered both callbacks on the native page, not only in Vue.
+let vuePage
+const defineComponent = vendor.defineComponent
+vendor.defineComponent = options => {
+  vuePage = options
+  return defineComponent(options)
+}
+load(resolve(root, 'pages/index/index.js'))
+const hooks = {}
+for (const name of ['onShareAppMessage', 'onShareTimeline']) {
+  assert.equal(typeof nativePage.methods[name], 'function', name + ' missing from native page')
+  vendor[name] = hook => { hooks[name] = hook }
+}
+vendor.onHide = vendor.onMounted = vendor.onUnmounted = noop
+vuePage.setup({})
+const card = { title: '极简遥控 · 用手机遥控同一 Wi-Fi 下的电视', imageUrl: '/static/share-card.png' }
+for (const from of ['button', 'menu']) {
+  assert.deepEqual({ ...hooks.onShareAppMessage({ from, target: { dataset: { ip } } }) },
+    { ...card, path: '/pages/index/index' })
+}
+assert.deepEqual({ ...hooks.onShareTimeline() }, { ...card, query: '' })
+assert.equal(readFileSync(resolve(root, card.imageUrl.slice(1))).toString('hex', 0, 8), '89504e470d0a1a0a')
+assert.match(readFileSync(resolve(root, 'pages/index/index.wxml'), 'utf8'), /open-type="share"/)
+process.stdout.write('WeChat share: native chat, button and timeline hooks use a fixed cover without device data\n')

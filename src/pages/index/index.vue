@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { onHide } from '@dcloudio/uni-app'
+// #ifdef MP-WEIXIN
+import { onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
+// #endif
 import Icon from '../../components/Icon.vue'
 import RemoteKey from '../../components/RemoteKey.vue'
 import { useRemote, type ConnectOptions } from '../../composables/remote'
@@ -12,6 +15,13 @@ import { identifyManualTV, nearbyRemotes, otherRemotes } from '../../services/id
 import { deviceId, hasTvApprovalPrompt, isLanIP, keyLabels, protocols, rokuEnabled, usesGateway, type Device, type Key, type Protocol } from '../../../packages/protocol-core'
 
 defineOptions({ name: 'RemoteDashboard' })
+
+// #ifdef MP-WEIXIN
+// Never use the current screen as the preview: it can contain private LAN or pairing details.
+const shareCard = { title: '极简遥控 · 用手机遥控同一 Wi-Fi 下的电视', imageUrl: '/static/share-card.png' }
+onShareAppMessage(() => ({ ...shareCard, path: '/pages/index/index' }))
+onShareTimeline(() => ({ ...shareCard, query: '' }))
+// #endif
 
 type Tab = 'devices' | 'remote' | 'settings'
 type Panel = 'manual' | 'gateway' | 'pair' | 'diagnostics' | 'numbers' | 'manage' | 'privacy' | 'compatibility' | 'media' | 'rescue' | 'terminal'
@@ -507,6 +517,9 @@ function keyboardActivate(event: KeyboardEvent) {
 }
 onMounted(async () => {
   updateTheme()
+  // #ifdef MP-WEIXIN
+  wx.showShareMenu?.({ menus: ['shareAppMessage', 'shareTimeline'] })
+  // #endif
   // #ifdef H5
   window.addEventListener('keydown', keyboardActivate)
   // #endif
@@ -703,7 +716,10 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
             <view class="card settings-card">
               <text class="card-title">关于极简遥控</text>
               <button role="button" tabindex="0" v-for="item in ([['gateway', 'link'], ['diagnostics', 'diagnostics'], ['compatibility', 'devices'], ['privacy', 'shield']] as const)" :key="item[0]" class="tool-row" @click="open(item[0])"><view class="tile-icon"><Icon :name="item[1]" :size="20" /></view><view class="tool-copy"><text class="row-title">{{ formTitles[item[0]] }}</text></view><Icon name="arrow" :size="16" /></button>
-              <text class="muted version">UniRemote 0.6.1</text>
+              <!-- #ifdef MP-WEIXIN -->
+              <button class="tool-row" open-type="share"><view class="tile-icon"><Icon name="share" :size="20" /></view><view class="tool-copy"><text class="row-title">分享给朋友</text><text class="muted">只分享小程序，不包含设备和配对信息</text></view><Icon name="arrow" :size="16" /></button>
+              <!-- #endif -->
+              <text class="muted version">UniRemote 0.6.2</text>
             </view>
           </view>
         </template>
