@@ -97,3 +97,25 @@ it('does not count HTTP 200 alone as a gateway connection or a successful keypre
   expect(remote.message.value).toContain('网关未确认')
   expect(packets).toEqual(['left'])
 })
+
+it('keeps a wrong PIN retryable but leaves pairing when the gateway session expires', async () => {
+  const remote = useRemote()
+  probe = { status: 'pairing' }
+  await remote.connect(android)
+  expect(remote.state.value).toBe('pairing')
+  let expired = false
+  vi.stubGlobal('uni', {
+    request({ success }: { success: (reply: object) => void }) {
+      success({ statusCode: 401, data: expired ? { code: 'session' } : { message: '验证码错误' } })
+    },
+  })
+  await remote.pair('BAD000')
+  expect(remote.state.value).toBe('pairing')
+  expect(remote.message.value).toBe('验证码错误')
+  expired = true
+  await remote.pair('ABC123')
+  expect(remote.state.value).toBe('disconnected')
+  expect(remote.current.value).toEqual(android)
+  expect(gatewayAccess.token).toBe('')
+  expect(remote.message.value).toContain('到期')
+})

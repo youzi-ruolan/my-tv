@@ -8,7 +8,7 @@ import { usePreferences, type Theme } from '../../stores/preferences'
 import { diagnostics, type Diagnostic } from '../../../packages/protocol-core/diagnostics'
 import { discover, iosLocalNetworkHint, isIOS, networkAPIs, networkInfo } from '../../services/platform'
 import { gatewayAccess, gatewayDiagnostic, gatewayDiscover, gatewayForgetPairing, gatewayHealth, gatewayStopDiscovery, gatewayURL } from '../../services/gateway'
-import { identifyManualTV } from '../../services/identify'
+import { identifyManualTV, nearbyRemotes, otherRemotes } from '../../services/identify'
 import { deviceId, hasTvApprovalPrompt, isLanIP, keyLabels, protocols, rokuEnabled, usesGateway, type Device, type Key, type Protocol } from '../../../packages/protocol-core'
 
 defineOptions({ name: 'RemoteDashboard' })
@@ -29,6 +29,7 @@ const results = ref<Device[]>([])
 const gatewayFound = ref('')
 const gatewayStatus = computed(() => gatewayAccess.token ? '本次会话已授权' : '')
 let afterAuthorization: (() => Promise<void>) | undefined
+const gatewayTarget = ref<Device>()
 let browserClient = false
 // #ifdef H5
 browserClient = true
@@ -107,7 +108,9 @@ canScanQR = true
 const dark = computed(() => preferences.theme === 'dark' || (preferences.theme === 'system' && systemDark.value))
 const saved = computed(() => preferences.devices.filter(device => rokuEnabled || device.protocol !== 'roku').sort((a, b) =>
   Number(b.id === preferences.defaultId) - Number(a.id === preferences.defaultId)))
-const found = computed(() => results.value.filter(device => !preferences.devices.some(item => item.id === device.id)))
+const found = computed(() => nearbyRemotes(results.value, saved.value))
+const failed = computed(() => ['error', 'unsupported', 'disconnected'].includes(state.value))
+const alternatives = computed(() => current.value ? otherRemotes(current.value, results.value, saved.value) : [])
 const networkLabel = computed(() => {
   if (network.value.network === 'none') return '未连接网络'
   if (network.value.network === 'wifi') return 'Wi‑Fi 已连接'
@@ -215,7 +218,8 @@ function changeTab(value: Tab) {
   uni.pageScrollTo({ scrollTop: 0, duration: 0 })
   // #endif
 }
-function open(value: Panel) {
+function open(value: Panel, target?: Device) {
+  gatewayTarget.value = value === 'gateway' ? target : undefined
   panel.value = value
   error.value = ''
   choosingProtocol.value = false
@@ -231,7 +235,7 @@ function open(value: Panel) {
 function close() {
   if (submitting.value) return
   if (panel.value === 'terminal') resetTerminal()
-  if (panel.value === 'gateway') afterAuthorization = undefined
+  if (panel.value === 'gateway') { afterAuthorization = undefined; gatewayTarget.value = undefined }
   if (panel.value === 'pair' && state.value === 'pairing') remote.disconnect()
   panel.value = undefined
   error.value = ''
@@ -244,6 +248,14 @@ function manual(device?: Device, replaceId = device?.id) {
   manualReplacementId = preferences.devices.find(item => item.id === replaceId)?.id
   Object.assign(form, { name: device?.name || '', ip: device?.ip || '', protocol: device?.protocol || 'auto', brand: 'any', port: String(device?.port || 5555), secret: '' })
   open('manual')
+}
+function tryAnotherMethod(device: Device) {
+  // A different protocol is a separate saved entry. Never replace a working volume connection.
+  if (submitting.value) return
+  if (panel.value === 'gateway') close()
+  manual()
+  form.ip = device.ip
+  if (device.protocol !== 'dlna' && device.name !== protocols[device.protocol].label) form.name = device.name
 }
 function selectProtocol(protocol: ProtocolChoice) {
   if (form.protocol !== protocol) form.secret = ''
@@ -295,7 +307,9 @@ function startScan() {
     if (attempt !== generation || !localDone || !gatewayDone) return
     searching.value = false
     gatewaySearching = false
-    scanNote.value = results.value.length || gatewayFound.value ? '' : localNotice || '暂未发现电视。请确认同一 Wi‑Fi，或手动输入电视 IP。'
+    scanNote.value = results.value.length ? '' : localNotice || (gatewayFound.value
+      ? '只发现了电脑网关。可授权后再搜索，或按品牌添加电视。'
+      : '暂未发现电视。请确认同一 Wi‑Fi，或手动输入电视 IP。')
   }
   cancelDiscovery = discover(addResult, (ip, port) => { gatewayFound.value = ip + ':' + port }, message => {
     localDone = true
@@ -317,7 +331,7 @@ async function launch(device: Device, options: ConnectOptions = {}) {
   if ((browserClient || usesGateway(device.protocol)) && !gatewayAccess.token) {
     afterAuthorization = () => launch(device, options)
     notice.value = ''
-    open('gateway')
+    open('gateway', device)
     return
   }
   if (device.protocol === 'sony' && !options.secret) { manual(device, options.replaceId); return }
@@ -366,7 +380,7 @@ async function submitPair() {
   submitting.value = true
   try {
     await remote.pair(code.value.trim().toUpperCase())
-    if (state.value === 'connected') { panel.value = undefined; code.value = '' }
+    if (state.value !== 'pairing') { panel.value = undefined; code.value = '' }
     else error.value = message.value
   } finally { submitting.value = false }
 }
@@ -381,6 +395,7 @@ async function authorize() {
     preferences.persist()
     notice.value = '网关已授权，可以搜索或连接电视。'
     gatewayForm.code = ''
+    gatewayTarget.value = undefined
     panel.value = undefined
     const resume = afterAuthorization
     afterAuthorization = undefined
@@ -471,6 +486,12 @@ function updateTheme() {
 }
 function onNetwork({ isConnected, networkType }: { isConnected: boolean; networkType: string }) {
   const leftWifi = !browserClient && ['2g', '3g', '4g', '5g'].includes(networkType)
+  if (!isConnected || leftWifi) {
+    if (searching.value) stopScan()
+    results.value = []
+    gatewayFound.value = ''
+    scanNote.value = '重新连接 Wi‑Fi 后，请再次搜索电视。'
+  } else if (networkType === 'wifi') scanNote.value = ''
   if ((!isConnected || leftWifi) && !demo.value && !['idle', 'disconnected'].includes(state.value)) {
     remote.lostConnection('局域网已断开。重新连接 Wi‑Fi 后可再次连接电视。')
     if (panel.value === 'pair') panel.value = undefined
@@ -491,7 +512,8 @@ onMounted(async () => {
   // #endif
   network.value = await networkInfo()
   uni.onNetworkStatusChange(onNetwork)
-  if (preferences.autoConnect && network.value.network === 'wifi') {
+  if (preferences.autoConnect && network.value.network === 'wifi' && state.value === 'idle'
+      && !panel.value && tab.value === 'devices' && !searching.value) {
     const device = saved.value.find(item => item.id === (preferences.defaultId || preferences.lastId))
     if (device && device.protocol !== 'sony' && !usesGateway(device.protocol)) void launch(device, { reconnect: true })
   }
@@ -561,7 +583,8 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               </view>
               <text v-if="found.length" class="result-title">附近设备</text>
               <view v-for="device in found" :key="device.id" class="device-row">
-                <button role="button" tabindex="0" class="device-action" @click="launch(device)"><view class="tile-icon"><Icon name="devices" /></view><view class="device-copy"><text class="row-title">{{ device.name }}</text><text class="muted">{{ protocols[device.protocol].label }} · {{ device.ip }}</text></view><Icon name="arrow" :size="17" /></button>
+                <button role="button" tabindex="0" class="device-action" @click="launch(device)"><view class="tile-icon"><Icon name="devices" /></view><view class="device-copy"><text class="row-title">{{ device.name }}</text><text class="muted">{{ device.protocol === 'dlna' ? '媒体音量' : protocols[device.protocol].label }} · {{ device.ip }}</text></view><Icon name="arrow" :size="17" /></button>
+                <button role="button" tabindex="0" v-if="device.protocol === 'dlna'" class="text-button" @click="tryAnotherMethod(device)">按品牌连接</button>
               </view>
               <view v-if="searching || scanNote || gatewayFound" class="scan-status">
                 <text v-if="searching" class="muted">正在查找同一局域网中的电视…</text>
@@ -593,9 +616,15 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               <view class="remote-heading">
                 <view class="remote-title-block"><text class="card-title">{{ title }}</text>
                   <text class="muted connection"><text class="status-dot" :class="{ 'online': state === 'connected' }" />{{ demo ? '演示模式' : statusLabel }}</text></view>
-                <view v-if="!volumeOnly" class="power-slot"><RemoteKey variant="power" code="power" icon="power" :disabled="!supports('power')" @send="remote.tap" /></view>
+                <view v-if="!volumeOnly && !failed" class="power-slot"><RemoteKey variant="power" code="power" icon="power" :disabled="!supports('power')" @send="remote.tap" /></view>
               </view>
-              <text v-if="volumeOnly" class="muted">此设备仅支持媒体音量，可能只在投屏时生效。无法操作电视菜单或授权。</text>
+              <view v-if="current && failed" class="guide-step">
+                <text class="muted">{{ protocols[current.protocol].label }} · {{ current.ip }}</text>
+                <text role="alert" class="row-title">{{ message }}</text>
+                <button role="button" tabindex="0" class="btn primary full" @click="launch(current, { reconnect: true, replaceId: pendingReplacement })">重新连接</button>
+              </view>
+              <template v-if="!failed">
+              <text v-if="volumeOnly" class="muted">当前连接仅支持媒体音量，可能只在投屏时生效。无法操作电视菜单或授权。</text>
               <view v-else class="dpad">
                 <view v-for="key in (['up', 'left', 'right', 'down'] as const)" :key="key" class="dpad-slot" :class="'dpad-' + key">
                   <RemoteKey variant="direction" repeatable :code="key" :icon="key" :disabled="!supports(key)" @hold="remote.press" @release="remote.clearHold" @send="remote.tap" />
@@ -634,6 +663,13 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
                 <text role="status" class="remote-feedback-text">{{ message || (awaitingTvApproval ? '电视弹出配对请求时，请选择「允许」。' : '等待按键') }}</text>
                 <text v-if="demo" class="remote-feedback-value">{{ !demoPower ? '已关机' : demoMuted ? '已静音' : '音量 ' + demoVolume }}</text>
               </view>
+              </template>
+              <view v-if="current && (failed || (volumeOnly && state === 'connected'))" class="guide-step">
+                <text class="row-title">尝试其他遥控方式</text>
+                <text class="muted">{{ alternatives.length ? '同一地址还有以下免 ADB 方式，请确认是你的电视。' : '已填好电视 IP。选择品牌后可尝试普通遥控，无需先开 ADB。' }}</text>
+                <button role="button" tabindex="0" v-for="item in alternatives" :key="item.id" class="btn subtle full" @click="launch(item)">{{ protocols[item.protocol].label }}{{ usesGateway(item.protocol) ? ' · 需网关' : '' }}</button>
+                <button role="button" tabindex="0" class="btn subtle full" @click="tryAnotherMethod(current)">按品牌连接</button>
+              </view>
             </view>
             <view class="card remote-info">
               <view class="card-heading"><text class="card-title">{{ demo ? '演示电视' : '连接详情' }}</text></view>
@@ -647,7 +683,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               <view class="detail-actions">
                 <button role="button" tabindex="0" v-if="canDiagnose" class="btn primary" @click="open('terminal')">电视诊断终端</button>
                 <button role="button" tabindex="0" v-if="current && !demo" class="btn subtle" @click="open('rescue')">设置与授权帮助</button>
-                <button role="button" tabindex="0" v-if="current && (state === 'error' || state === 'unsupported' || state === 'disconnected')" class="btn primary" @click="launch(current, { reconnect: true, replaceId: pendingReplacement })">重新连接</button>
+                <button role="button" tabindex="0" v-if="failed" class="btn subtle" @click="open('diagnostics')">网络诊断</button>
                 <button role="button" tabindex="0" v-if="state === 'pairing'" class="btn primary" @click="open('pair')">输入电视验证码</button>
                 <button role="button" tabindex="0" class="btn subtle" @click="changeTab('devices')">切换电视</button>
                 <button role="button" tabindex="0" v-if="state === 'connected' || state === 'connecting' || state === 'reconnecting' || demo" class="text-button" @click="remote.disconnect()">{{ demo ? '退出演示' : state === 'connected' ? '断开连接' : '取消连接' }}</button>
@@ -667,7 +703,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
             <view class="card settings-card">
               <text class="card-title">关于极简遥控</text>
               <button role="button" tabindex="0" v-for="item in ([['gateway', 'link'], ['diagnostics', 'diagnostics'], ['compatibility', 'devices'], ['privacy', 'shield']] as const)" :key="item[0]" class="tool-row" @click="open(item[0])"><view class="tile-icon"><Icon :name="item[1]" :size="20" /></view><view class="tool-copy"><text class="row-title">{{ formTitles[item[0]] }}</text></view><Icon name="arrow" :size="16" /></button>
-              <text class="muted version">UniRemote 0.6.0</text>
+              <text class="muted version">UniRemote 0.6.1</text>
             </view>
           </view>
         </template>
@@ -736,9 +772,15 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
             <text class="terminal-output" role="status" selectable>{{ terminalText || '$ 请选择上方指令' }}{{ terminalBusy ? '读取中…' : '' }}</text>
           </template>
           <template v-else-if="panel === 'gateway'">
+            <view v-if="gatewayTarget" class="guide-step">
+              <text class="row-title">{{ protocols[gatewayTarget.protocol].label }} · {{ gatewayTarget.ip }}</text>
+              <text v-if="gatewayTarget.protocol === 'adb'" class="muted">网关授权码不能替代电视的首次授权。没授权过电脑时，请先尝试普通遥控。</text>
+              <text v-else-if="gatewayTarget.protocol === 'android'" class="muted">V2 遥控无需开启 ADB。先授权电脑网关，再按提示输入电视上的配对码。</text>
+              <button v-if="!browserClient" role="button" tabindex="0" class="text-button" :disabled="submitting" @click="tryAnotherMethod(gatewayTarget)">返回按品牌连接</button>
+            </view>
             <text class="muted">在同一家庭网络的 Windows 电脑上解压网关包，双击「启动手机遥控.cmd」。填写窗口显示的地址和一次性授权码。</text>
             <text v-if="ios" class="muted">{{ iosLocalNetworkHint }}</text>
-            <view class="field"><text>网关地址</text><input id="gateway-address" v-model="gatewayForm.address" placeholder="192.168.1.8:5373" maxlength="35" /></view>
+            <view class="field"><text>网关地址（含端口）</text><input id="gateway-address" v-model="gatewayForm.address" placeholder="192.168.1.8:5383" maxlength="35" /></view>
             <view class="field"><text>网关授权码</text><input id="gateway-code" v-model="gatewayForm.code" placeholder="8 位字母或数字" maxlength="8" /></view>
             <button role="button" tabindex="0" v-if="canScanQR" class="text-button" @click="scanGatewayQR"><Icon name="scan" :size="17" /> 扫描网关二维码</button>
             <button role="button" tabindex="0" class="btn primary full" :disabled="submitting" @click="authorize">{{ submitting ? '正在授权…' : '授权网关' }}</button>

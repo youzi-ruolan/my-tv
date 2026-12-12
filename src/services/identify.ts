@@ -1,7 +1,26 @@
-import type { Device } from '../../packages/protocol-core'
+import { isLanIP, isProtocol, rokuEnabled, usesGateway, type Device } from '../../packages/protocol-core'
 import { identifyDirectProtocol, TvError } from '../../packages/protocol-core/http'
 import { gatewayAccess, gatewayDiscover, identifyThroughGateway, shouldUseGateway } from './gateway'
 import { http } from './platform'
+
+// Prefer remote control over media-only entries without sending any extra packets.
+function priority(device: Device) {
+  if (device.protocol === 'dlna') return 3
+  if (device.protocol === 'adb') return 2
+  return usesGateway(device.protocol) ? 1 : 0
+}
+export function nearbyRemotes(results: Device[], saved: Device[]) {
+  return results.filter(device => isProtocol(device.protocol) && isLanIP(device.ip)
+    && (rokuEnabled || device.protocol !== 'roku') && !saved.some(item => item.id === device.id))
+    .sort((a, b) => priority(a) - priority(b))
+}
+
+export function otherRemotes(device: Device, results: Device[], saved: Device[]) {
+  const candidates = [...saved, ...nearbyRemotes(results, saved)]
+  return candidates.filter(item => item.ip === device.ip && item.protocol !== device.protocol
+    && item.protocol !== 'adb' && item.protocol !== 'dlna' && (rokuEnabled || item.protocol !== 'roku'))
+    .sort((a, b) => priority(a) - priority(b))
+}
 
 export async function identifyManualTV(
   ip: string, knownDevices: Device[], brand?: 'tcl' | 'hisense', unknownHint?: string,

@@ -134,6 +134,10 @@ export function useRemote() {
       connected(device, result.capabilities, result.model)
     } catch (error) {
       if (attempt !== generation) return
+      if (error instanceof TvError && ['session', 'network'].includes(error.code)) {
+        lostConnection(error.message)
+        return
+      }
       state.value = 'pairing'
       message.value = error instanceof Error ? error.message : '配对失败，请核对验证码。'
     }

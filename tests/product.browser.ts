@@ -97,6 +97,43 @@ test('opens TV settings and shows only preset ADB diagnostics, cleared on close'
   await expect(button('电视诊断终端')).toHaveCount(0)
 })
 
+test('recovers from expired pairing at the same IP without retrying ADB or mixing in another TV', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.route('**/api/discovery/start', route => route.fulfill({
+    json: { devices: [
+      { id: deviceId(ip, 'android'), protocol: 'android', ip, name: '安卓电视' },
+      { id: deviceId(ip, 'mitv'), protocol: 'mitv', ip, name: '小米直连' },
+      { id: deviceId(googleTVIP, 'tcl'), protocol: 'tcl', ip: googleTVIP, name: '卧室电视' },
+    ] },
+  }))
+  await page.route('**/api/devices/probe', route => route.request().postDataJSON().protocol === 'android'
+    ? route.fulfill({ json: { status: 'pairing' } }) : route.continue())
+  await page.route('**/api/devices/*/pair', route => route.fulfill({ status: 401, json: { code: 'session' } }))
+  await page.goto(url)
+  await button('搜索电视').click()
+  await page.locator('#gateway-code input').fill(gateway.code)
+  await button('授权网关').click()
+  await page.getByText('安卓电视', { exact: true }).click()
+  await page.getByRole('dialog').locator('input[maxlength="6"]').fill('ABC123')
+  await button('完成配对').click()
+  await expect(page.getByRole('alert')).toContainText('网关授权已到期')
+  await expect(page.locator('.dpad')).toHaveCount(0)
+  await expect(button('TCL+ 局域网')).toHaveCount(0)
+  await button('按品牌连接').click()
+  await expect(page.locator('#device-ip input')).toHaveValue(ip)
+  await button('关闭').click()
+  await button('小米 HTTP').click()
+  await page.locator('#gateway-code input').fill(gateway.renew())
+  await button('授权网关').click()
+  await expect(page.getByText('已建立连接', { exact: true }).first()).toBeVisible()
+  expect(commands).toHaveLength(0)
+  await button('主页').click()
+  await expect.poll(() => commands).toEqual(['http://' + ip + ':6095/controller?action=keyevent&keycode=home'])
+  expect(adbCalls).toHaveLength(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
+})
+
 test('uses the demo remote, holds volume and persists theme', async ({ page }) => {
   await page.goto(url)
   await expect(page.getByText('查找附近的电视', { exact: true })).toBeVisible()

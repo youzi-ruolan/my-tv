@@ -163,6 +163,8 @@
 .brand-choices .brand-choice { display: flex; align-items: center; justify-content: center; min-height: 44px; text-align: center; }
 .rocker-row.volume-only { grid-template-columns: minmax(0, 110px) auto; }
 .guide-step { display: flex; flex-direction: column; gap: 5px; margin-top: 13px; }
+.guide-step .btn { margin-top: 5px; }
+.device-row .text-button { flex-shrink: 0; min-height: 44px; }
 .diagnostic-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
 .diagnostic-choices .btn { width: 100%; }
 .terminal-output { display: block; padding: 14px; min-height: 104px; background: #122b23; color: #d1ffdf; border-radius: 12px; font: 13px/1.6 monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

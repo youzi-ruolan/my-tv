@@ -12,7 +12,7 @@ interface GatewayResult {
 }
 export function gatewayURL(input: string): string {
   const address = input.trim().replace(/^http:\/\//, '').replace(/\/$/, '')
-  const [ip, port = '5373', extra] = address.split(':')
+  const [ip, port = '5383', extra] = address.split(':')
   if (extra !== undefined || !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return ''
   if (isLanIP(ip)) return 'http://' + ip + ':' + Number(port)
   // #ifdef H5
@@ -46,7 +46,7 @@ async function call<T>(path: string, data?: object, origin = gatewayAccess.addre
 }
 export async function authorizeGateway(address: string, code: string) {
   const url = gatewayURL(address)
-  if (!url) throw new TvError('请输入局域网网关地址，例如 192.168.1.8:5373。')
+  if (!url) throw new TvError('请填写网关窗口显示的地址和端口，例如 192.168.1.8:5383。')
   const result = await call<{ token: string }>('/api/auth', { code }, url, '')
   if (typeof result?.token !== 'string' || !/^[a-f0-9]{64}$/.test(result.token)) {
     throw new TvError('未收到有效的网关授权，请检查网关地址。', 'network')
