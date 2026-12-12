@@ -29,6 +29,9 @@ try {
   await cp(join(dirname(process.execPath), 'LICENSE'), join(staging, 'NODE-LICENSE.txt'))
   await cp(join(root, 'dist/build/h5'), join(staging, 'dist/build/h5'), { recursive: true })
   await cp(join(root, 'scripts/portable-start.cmd'), join(staging, '启动手机遥控.cmd'))
+  await cp(join(root, 'scripts/portable-adb.cmd'), join(staging, '启动已授权电视工具.cmd'))
+  await cp(join(root, 'scripts/tv-terminal.cmd'), join(staging, '电视本机终端.cmd'))
+  await cp(join(root, 'scripts/tv-terminal.mjs'), join(staging, 'tv-terminal.mjs'))
   await writeFile(join(staging, '使用说明.txt'), '\uFEFF' + [
     '极简遥控 Windows x64 家庭网关', '',
     '解压整个文件夹，双击“启动手机遥控.cmd”，保留打开的终端。',
@@ -36,7 +39,9 @@ try {
     '进入“局域网网关”，填写终端显示的地址和一次性授权码。Android TV 首次连接需输入验证码，三星 Tizen 和 LG webOS 首次连接需在电视上选择允许。',
     '终端输入 code 获取新授权码，输入 revoke 撤销会话。按 Ctrl+C 停止服务。',
     '配对证书按 Windows 用户保存在本机 LocalAppData 下的 UniRemote 文件夹。',
-    '可选 ADB 需要自行安装 Platform Tools 并完成电视授权，然后用 UNIREMOTE_ADB=1 环境变量启动。',
+    '可选 ADB 需另装最新版 Android SDK Platform-Tools，将 adb 加入 PATH，在电视上授权电脑并连接电视 IP 与端口。',
+    '关闭普通网关后，双击“启动已授权电视工具.cmd”并确认，授权该网关的用户可使用遥控按键和六项只读诊断。仅在可信家庭网络开启。',
+    '“电视本机终端.cmd”只在当前电脑操作已授权设备，输入 exit 退出。请核对电视地址，不要执行来源不明的脚本。',
   ].join('\r\n'))
   await mkdir(dirname(output), { recursive: true })
   execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',

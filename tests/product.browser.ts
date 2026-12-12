@@ -7,13 +7,21 @@ let url: string
 let commands: string[]
 let requests: string[]
 let offlineRokuIPs: Set<string>
+let adbCalls: string[][]
 const ip = '192.168.1.20'
 const googleTVIP = '192.168.1.22'
 test.beforeEach(async () => {
   commands = []
   requests = []
   offlineRokuIPs = new Set([googleTVIP])
+  adbCalls = []
   gateway = await createGateway({
+    adb: true,
+    adbRunner: async args => {
+      adbCalls.push(args)
+      if (args[0] === 'devices') return ip + ':5555 device transport_id:5'
+      return 'Test TV'
+    },
     authCode: 'A123ABCD',
     tvHttp: async target => {
       requests.push(target)
@@ -26,10 +34,67 @@ test.beforeEach(async () => {
   })
   url = await gateway.app.listen({ host: '127.0.0.1', port: 0 })
 })
-test.afterEach(async ({ page }) => {
-  await page.close()
-  gateway.app.server.closeIdleConnections()
-  await gateway.app.close()
+test.afterEach(async () => {
+  // Each test owns its server. Close Chromium preconnects as well as idle HTTP sockets.
+  const closing = gateway.app.close()
+  gateway.app.server.closeAllConnections()
+  await closing
+})
+
+test('guides a user without a remote through eight brand choices and Xiaomi home', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto(url)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.getByRole('button', { name: /遥控器丢了怎么办/ }).click()
+  await expect(page.getByText(/机身电源键/)).toBeVisible()
+  await expect(button('打开电视设置')).toHaveCount(0)
+  await button('输入电视 IP').click()
+  const form = page.getByRole('dialog')
+  await form.locator('#device-ip input').fill(ip)
+  for (const brand of ['创维', '酷开', '海信', 'Vidda', 'TCL', '雷鸟', '小米', 'Redmi']) {
+    await button(brand).click()
+    await expect(button(brand)).toHaveAttribute('aria-pressed', 'true')
+    await expect(form.locator('#device-ip input')).toHaveValue(ip)
+    if (['小米', 'Redmi'].includes(brand)) await expect(form.locator('.picker')).toHaveText('小米 · 旧版 HTTP')
+    if (['TCL', '雷鸟'].includes(brand)) await expect(form.locator('.picker')).toHaveText('TCL+ · 局域网遥控')
+  }
+  expect(await form.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+  await button('连接电视').click()
+  await page.locator('#gateway-code input').fill(gateway.code)
+  await button('授权网关').click()
+  await expect(page.getByText('Redmi电视', { exact: true })).toBeVisible()
+  await button('设置与授权帮助').click()
+  await expect(button('打开电视设置')).toHaveCount(0)
+  await button('从电视主页找设置').click()
+  await expect.poll(() => commands[0]).toContain('keycode=home')
+  await expect(button('电视诊断终端')).toHaveCount(0)
+})
+
+test('opens TV settings and shows only preset ADB diagnostics, cleared on close', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(url)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('手动添加').click()
+  await button('酷开').click()
+  await page.locator('.picker').click()
+  await button('已授权 ADB').click()
+  await page.locator('#device-ip input').fill(ip)
+  await button('连接电视').click()
+  await page.locator('#gateway-code input').fill(gateway.code)
+  await button('授权网关').click()
+  await button('设置与授权帮助').click()
+  await button('打开电视设置').click()
+  await expect.poll(() => adbCalls[1]).toEqual(['-t', '5', 'shell', 'input', 'keyevent', '176'])
+  await button('电视诊断终端').click()
+  await expect(page.getByRole('dialog').locator('input')).toHaveCount(0)
+  await button('电视型号').click()
+  await expect(page.locator('.terminal-output')).toContainText('Test TV')
+  await button('关闭').click()
+  await button('电视诊断终端').click()
+  await expect(page.locator('.terminal-output')).not.toContainText('Test TV')
+  await button('关闭').click()
+  await button('断开连接').click()
+  await expect(button('电视诊断终端')).toHaveCount(0)
 })
 
 test('uses the demo remote, holds volume and persists theme', async ({ page }) => {

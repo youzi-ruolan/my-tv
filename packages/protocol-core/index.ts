@@ -4,6 +4,7 @@ declare const __ROKU_ENABLED__: boolean
 export const rokuEnabled = typeof __ROKU_ENABLED__ === 'undefined' || __ROKU_ENABLED__
 
 export const protocols = {
+  dlna: { label: 'DLNA · 仅音量', mode: '小程序搜索直连 · 仅媒体音量，不能操作系统菜单', port: 1900 },
   tcl: { label: 'TCL+ 局域网', mode: '小程序直连 · 试验性支持，需电视开启 TCL+ 局域网遥控', port: 6553 },
   mitv: { label: '小米 HTTP', mode: '小程序直连', port: 6095 },
   roku: { label: 'Roku ECP', mode: '小程序直连', port: 8060 },
@@ -40,10 +41,12 @@ export interface Device {
   ip: string
   protocol: Protocol
   model?: string
+  descriptionUrl?: string
   port?: number
 }
 export interface Capabilities {
   keys: Key[]
+  diagnostics?: boolean
   powerState?: string
   volume?: number
 }

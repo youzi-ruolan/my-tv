@@ -16,6 +16,7 @@ import { startDiscovery, type Discovery } from './discovery'
 import { createSamsungAdapter, forgetSamsung } from './samsung'
 import { createWebOsAdapter } from './webos'
 import { gatewayTcl } from './tcl'
+import { diagnostics, isDiagnostic, type Diagnostic } from '../packages/protocol-core/diagnostics'
 import { pairingStore } from './paired-websocket'
 
 const exec = promisify(execFile)
@@ -26,6 +27,7 @@ const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' }
 type Session = { expires: number; ip: string; started: number; count: number }
 type Connected = { owner: string; device: Device; capabilities?: Capabilities; android?: AndroidTV;
+  diagnostic?: (action: Diagnostic) => Promise<string>
   key: (key: Key) => Promise<void>; close: () => void; used: number; busy: boolean }
 
 const deviceHttp: Http = async (url, { method = 'GET', headers, body } = {}) => {
@@ -46,7 +48,13 @@ const deviceHttp: Http = async (url, { method = 'GET', headers, body } = {}) => 
   } catch { throw new TvError('电视未返回有效响应，请检查网络、控制协议和电视授权。', 'network') }
 }
 
-export async function createGateway(options: { directory?: string; web?: string; authCode?: string; adb?: boolean; tvHttp?: Http } = {}) {
+type AdbRunner = (args: string[]) => Promise<string>
+const runAdb: AdbRunner = async args => {
+  const binary = process.env.UNIREMOTE_ADB_PATH || 'adb'
+  const result = await exec(binary, args, { timeout: 3500, maxBuffer: 32768, windowsHide: true })
+  return result.stdout
+}
+export async function createGateway(options: { directory?: string; web?: string; authCode?: string; adb?: boolean; adbRunner?: AdbRunner; tvHttp?: Http } = {}) {
   const app = Fastify({ bodyLimit: 4096, requestTimeout: 20000, logger: false })
   await app.register(websocket, { options: { maxPayload: 4096 } })
   const directory = options.directory ?? resolve(process.env.UNIREMOTE_DATA || '.uniremote')
@@ -115,8 +123,8 @@ export async function createGateway(options: { directory?: string; web?: string;
     return { status: 'sent' }
   }
   app.get('/health', async () => ({
-    service: 'UniRemote', version: '0.5.0',
-    protocols: Object.keys(protocols).filter(protocol => protocol !== 'adb' || options.adb),
+    service: 'UniRemote', version: '0.6.0',
+    protocols: Object.keys(protocols).filter(protocol => protocol !== 'dlna' && (protocol !== 'adb' || options.adb)),
   }))
   app.post('/api/auth', async request => {
     const code = body(request).code
@@ -152,6 +160,7 @@ export async function createGateway(options: { directory?: string; web?: string;
     const token = authenticate(request)
     const { ip, protocol, port, secret } = body(request)
     if (typeof ip !== 'string' || !isLanIP(ip) || !isProtocol(protocol)) throw new TvError('请输入有效的局域网电视地址和协议。')
+    if (protocol === 'dlna') throw new TvError('请使用微信小程序搜索 DLNA 播放设备。', 'unsupported')
     if (port !== undefined && (protocol !== 'adb' || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)) throw new TvError('端口无效。')
     if (secret !== undefined && (typeof secret !== 'string' || secret.length > 80 || /[\r\n]/.test(secret))) throw new TvError('电视 PSK 格式无效。')
     const id = deviceId(ip, protocol, port as number | undefined)
@@ -184,17 +193,28 @@ export async function createGateway(options: { directory?: string; web?: string;
       } else if (protocol === 'adb') {
         if (!options.adb) throw new TvError('ADB 控制默认关闭。请在启动网关时启用，并在电脑上完成电视授权。', 'unsupported')
         const serial = ip + ':' + (port ?? 5555)
-        const adb = process.env.UNIREMOTE_ADB_PATH || 'adb'
+        const adb = options.adbRunner ?? runAdb
         try {
-          const { stdout } = await exec(adb, ['devices'], { timeout: 3500, windowsHide: true })
-          if (!stdout.split(/\r?\n/).some(line => line.trim().split(/\s+/)[0] === serial && line.trim().split(/\s+/)[1] === 'device')) {
+          const devices = (await adb(['devices', '-l'])).split(/\r?\n/).map(line => line.trim().split(/\s+/))
+          const selected = devices.find(parts => parts[0] === serial && parts[1] === 'device')
+          if (!selected) {
             throw new TvError('ADB 设备尚未授权。请先在电脑上手动连接，在电视确认授权，再回到小程序。', 'auth')
           }
+          const transport = selected.find(part => /^transport_id:[1-9]\d*$/.test(part))?.split(':')[1]
+          const targetArgs = transport ? ['-t', transport] : ['-s', serial]
           handle.key = async key => {
-            try { await exec(adb, ['-s', serial, 'shell', 'input', 'keyevent', String(androidKeys[key])], { timeout: 3500, windowsHide: true }) }
+            try { await adb([...targetArgs, 'shell', 'input', 'keyevent', String(androidKeys[key])]) }
             catch { throw new TvError('ADB 发送失败，请检查电脑和电视的授权连接。', 'network') }
           }
-          result = { status: 'connected', capabilities: { keys: allKeys } }
+          handle.diagnostic = async action => {
+            let text: string
+            try { text = await adb([...targetArgs, 'shell', ...diagnostics[action].command.split(' ')]) }
+            catch { throw new TvError('无法读取电视信息，请检查授权和系统命令支持情况。') }
+            const output = text.trim().replace(/\p{Cc}/gu, char => char === '\n' || char === '\t' ? char : '').slice(0, 1024)
+            if (!output) throw new TvError('电视未返回此项信息。')
+            return output
+          }
+          result = { status: 'connected', capabilities: { keys: allKeys, diagnostics: true } }
         } catch (error) {
           throw error instanceof TvError ? error : new TvError('网关找不到可用的 adb，请安装 Android Platform Tools。', 'network')
         }
@@ -240,6 +260,23 @@ export async function createGateway(options: { directory?: string; web?: string;
     } finally { item.busy = false }
   })
   app.post<{ Params: { id: string } }>('/api/devices/:id/keys', async request => keypress(target(authenticate(request), request.params.id), body(request).key))
+  app.post<{ Params: { id: string } }>('/api/devices/:id/diagnostic', async request => {
+    const token = authenticate(request)
+    const id = request.params.id
+    const item = target(token, id)
+    if (!options.adb || item.device.protocol !== 'adb' || !item.diagnostic) throw new TvError('请使用已授权 ADB 连接。', 'unsupported')
+    const payload = body(request)
+    const action = payload.action
+    if (!isDiagnostic(action) || Object.keys(payload).length !== 1) throw new TvError('仅支持预设的诊断指令。', 'unsupported')
+    if (item.busy) throw new TvError('请等待上一条操作完成。', 'busy')
+    item.busy = true
+    item.used = Date.now()
+    try {
+      const output = await item.diagnostic(action)
+      if (devices.get(id) !== item || !sessions.has(token)) throw new TvError('电视已断开。', 'network')
+      return { output }
+    } finally { item.busy = false }
+  })
   app.get<{ Params: { id: string } }>('/api/devices/:id/capabilities', async request => target(authenticate(request), request.params.id).capabilities ?? { keys: [] })
   app.post<{ Params: { id: string } }>('/api/devices/:id/disconnect', async request => {
     target(authenticate(request), request.params.id)

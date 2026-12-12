@@ -91,6 +91,11 @@ export async function gatewayKey(device: Device, key: Key) {
   const reply = await call<{ status: string }>('/api/devices/' + encodeURIComponent(device.id) + '/keys', { key }, undefined, undefined, 5500)
   if (reply?.status !== 'sent') throw new TvError('网关未确认指令已发送，请检查连接。', 'network')
 }
+export async function gatewayDiagnostic(device: Device, action: string) {
+  const result = await call<{ output: string }>('/api/devices/' + encodeURIComponent(device.id) + '/diagnostic', { action }, undefined, undefined, 6000)
+  if (typeof result?.output !== 'string') throw new TvError('网关没有返回诊断结果，请更新网关。')
+  return result.output
+}
 export function gatewayDisconnect(device: Device) {
   return call('/api/devices/' + encodeURIComponent(device.id) + '/disconnect', {})
 }

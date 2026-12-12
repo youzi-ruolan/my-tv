@@ -161,7 +161,12 @@
 .protocol-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .brand-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .brand-choices .brand-choice { display: flex; align-items: center; justify-content: center; min-height: 44px; text-align: center; }
-.brand-other { grid-column: span 2; }
+.rocker-row.volume-only { grid-template-columns: minmax(0, 110px) auto; }
+.guide-step { display: flex; flex-direction: column; gap: 5px; margin-top: 13px; }
+.diagnostic-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+.diagnostic-choices .btn { width: 100%; }
+.terminal-output { display: block; padding: 14px; min-height: 104px; background: #122b23; color: #d1ffdf; border-radius: 12px; font: 13px/1.6 monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.modal > .field, .modal > .btn, .guide-step { flex-shrink: 0; }
 .protocol-choice { min-height: 42px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--text); font-size: 13px; text-align: left; line-height: 1.35; }
 .protocol-choice.chosen { border-color: var(--outline); background: var(--selected); color: var(--accent); }
 .form-error { display: block; color: var(--danger); margin-top: 10px; font-size: 14px; }

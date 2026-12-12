@@ -14,7 +14,15 @@ const ip = '192.168.1.20'
 const requests = []
 const urls = []
 let tcp
+let ssdp
 const wx = {
+  createUDPSocket() {
+    return {
+      onMessage(callback) { this.received = callback },
+      bind() {}, close() {}, onError() {},
+      send({ message }) { if (message.includes('MediaRenderer')) ssdp = this.received },
+    }
+  },
   getSystemInfoSync: () => ({ platform: 'ios', language: 'zh_CN' }),
   getDeviceInfo: () => ({ platform: 'ios' }),
   getStorageSync() {}, setStorageSync() {},
@@ -53,7 +61,21 @@ const wx = {
     urls.push(url)
     assert.ok(url.startsWith('http://' + ip), 'Unexpected gateway or external request')
     let body = ''
-    if (url.endsWith('/general?action=getVolum')) body = '{"status":0,"data":{"volume":22}}'
+    if (url.endsWith('/tv.xml')) {
+      body = '<device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><service>' +
+        '<serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>/ctl</controlURL>' +
+        '<SCPDURL>/spec.xml</SCPDURL></service></device>'
+    } else if (url.endsWith('/spec.xml')) {
+      body = ['GetVolume', 'SetVolume', 'GetMute', 'SetMute'].map(name => '<action><name>' + name + '</name></action>').join('')
+    } else if (url.endsWith('/ctl')) {
+      const action = header.SOAPACTION.split('#')[1].replace('"', '')
+      if (action === 'GetVolume') body = '<u:GetVolumeResponse><CurrentVolume>19</CurrentVolume></u:GetVolumeResponse>'
+      else if (action === 'GetMute') body = '<u:GetMuteResponse><CurrentMute>0</CurrentMute></u:GetMuteResponse>'
+      else {
+        requests.push(data.match(/<Desired\w+>\d+/)[0])
+        body = '<u:' + action + 'Response/>'
+      }
+    } else if (url.endsWith('/general?action=getVolum')) body = '{"status":0,"data":{"volume":22}}'
     else if (url.endsWith('/query/device-info')) body = '<device-info><is-tv>true</is-tv></device-info>'
     else if (url.endsWith('/sony/system')) {
       assert.equal(header['X-Auth-PSK'], 'sample')
@@ -122,4 +144,19 @@ assert.equal(urls.some(url => url.includes(':8060/')), false)
 assert.doesNotMatch(readFileSync(resolve(root, 'common/vendor.js'), 'utf8'), /\/keypress\//)
 process.stdout.write('WeChat build: Roku ECP unavailable and no keypress endpoint in the bundle\n')
 await check('sony', { ok: 'POST /sony/ircc' })
+requests.length = 0
+const platform = load(resolve(root, 'services/platform.js'))
+let renderer
+const stop = platform.discover(device => { renderer = device }, noop, noop)
+ssdp({ remoteInfo: { address: ip }, message: 'HTTP/1.1 200 OK\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\nLOCATION: http://' + ip + ':1400/tv.xml\r\n' })
+stop()
+assert.equal(renderer.protocol, 'dlna')
+await remote.connect(renderer)
+assert.equal(remote.state.value, 'connected', remote.message.value)
+for (const key of ['home', 'volumeUp', 'volumeDown', 'mute']) {
+  remote.tap(key)
+  await setImmediate()
+}
+assert.deepEqual(requests, ['<DesiredVolume>20', '<DesiredVolume>18', '<DesiredMute>1'])
+process.stdout.write('DLNA: simulated wx discovery, 3 media keys OK, Home blocked\n')
 remote.disconnect()

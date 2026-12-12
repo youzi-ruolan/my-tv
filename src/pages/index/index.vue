@@ -5,15 +5,16 @@ import Icon from '../../components/Icon.vue'
 import RemoteKey from '../../components/RemoteKey.vue'
 import { useRemote, type ConnectOptions } from '../../composables/remote'
 import { usePreferences, type Theme } from '../../stores/preferences'
+import { diagnostics, type Diagnostic } from '../../../packages/protocol-core/diagnostics'
 import { discover, iosLocalNetworkHint, isIOS, networkAPIs, networkInfo } from '../../services/platform'
-import { gatewayAccess, gatewayDiscover, gatewayForgetPairing, gatewayHealth, gatewayStopDiscovery, gatewayURL } from '../../services/gateway'
+import { gatewayAccess, gatewayDiagnostic, gatewayDiscover, gatewayForgetPairing, gatewayHealth, gatewayStopDiscovery, gatewayURL } from '../../services/gateway'
 import { identifyManualTV } from '../../services/identify'
 import { deviceId, hasTvApprovalPrompt, isLanIP, keyLabels, protocols, rokuEnabled, usesGateway, type Device, type Key, type Protocol } from '../../../packages/protocol-core'
 
 defineOptions({ name: 'RemoteDashboard' })
 
 type Tab = 'devices' | 'remote' | 'settings'
-type Panel = 'manual' | 'gateway' | 'pair' | 'diagnostics' | 'numbers' | 'manage' | 'privacy' | 'compatibility' | 'media'
+type Panel = 'manual' | 'gateway' | 'pair' | 'diagnostics' | 'numbers' | 'manage' | 'privacy' | 'compatibility' | 'media' | 'rescue' | 'terminal'
 
 const preferences = usePreferences()
 const remote = useRemote()
@@ -39,7 +40,7 @@ const notice = ref('')
 const selected = ref<Device>()
 let manualReplacementId: string | undefined
 type ProtocolChoice = Protocol | 'auto'
-type Brand = 'tcl' | 'ffalcon' | 'skyworth' | 'hisense' | 'any'
+type Brand = 'tcl' | 'ffalcon' | 'skyworth' | 'hisense' | 'xiaomi' | 'redmi' | 'coocaa' | 'vidda' | 'any'
 interface BrandProfile {
   label: string
   preferred: ProtocolChoice
@@ -51,7 +52,13 @@ interface BrandProfile {
 }
 const rokuAndAndroid: readonly ProtocolChoice[] = ['auto', 'roku', 'android', 'adb']
 const androidAndAdb: readonly ProtocolChoice[] = ['android', 'adb']
+const miProfile = {
+  preferred: 'mitv', supported: ['mitv', ...androidAndAdb],
+  hint: '先试旧版 HTTP 直连。新版小米系统不一定提供此接口，仅有 MiLink 时暂不支持。Google TV 可改选 V2。',
+} as const
 const brandProfiles: Record<Brand, BrandProfile> = {
+  xiaomi: { label: '小米', ...miProfile },
+  redmi: { label: 'Redmi', ...miProfile },
   tcl: {
     label: 'TCL', preferred: 'tcl', supported: ['tcl', ...rokuAndAndroid], identification: 'tcl',
     autoMode: '匹配已发现的 TCL+ 或 Android TV。搜不到时请手选协议。',
@@ -64,7 +71,15 @@ const brandProfiles: Record<Brand, BrandProfile> = {
   },
   skyworth: {
     label: '创维', preferred: 'android', supported: androidAndAdb,
-    hint: '创维机型开放 Android TV 遥控服务后可配对。使用 ADB 时，需先在电视上授权这台电脑。',
+    hint: '需电视已提供 Android TV 遥控服务。酷开专有协议暂不支持。',
+  },
+  coocaa: {
+    label: '酷开', preferred: 'android', supported: androidAndAdb,
+    hint: '仅可尝试电视已开放的 V2 或电脑已授权的 ADB，暂不支持酷开专有遥控。',
+  },
+  vidda: {
+    label: 'Vidda', preferred: 'android', supported: androidAndAdb,
+    hint: 'Vidda 是品牌。请确认系统支持 V2 或已授权 ADB，VIDAA 系统的专有遥控暂不支持。',
   },
   hisense: {
     label: '海信', preferred: rokuEnabled ? 'auto' : 'android', supported: rokuAndAndroid, identification: 'hisense',
@@ -106,6 +121,7 @@ const statusLabel = computed(() => ({
 const awaitingTvApproval = computed(() => current.value && hasTvApprovalPrompt(current.value.protocol)
   && ['connecting', 'reconnecting'].includes(state.value))
 const formTitles: Record<Panel, string> = {
+  rescue: '遥控器丢了怎么办', terminal: '电视诊断终端',
   manual: '手动添加电视', gateway: '局域网网关', pair: '输入电视验证码', diagnostics: '网络诊断',
   numbers: '数字键盘', manage: '管理设备', privacy: '隐私说明', compatibility: '协议兼容性', media: '媒体控制',
 }
@@ -121,7 +137,8 @@ const choice = computed(() => {
   if (form.protocol !== 'auto') return protocols[form.protocol]
   return { mode: brandProfile.value.autoMode || '匹配已发现的电视，或读取小米旧版 HTTP 设备信息。其他电视请手动选择。' }
 })
-const protocolEntries = Object.entries(protocols).filter(([id]) => rokuEnabled || id !== 'roku') as [Protocol, typeof protocols[Protocol]][]
+const protocolEntries = Object.entries(protocols).filter(([id]) =>
+  (rokuEnabled || id !== 'roku') && (!browserClient || id !== 'dlna')) as [Protocol, typeof protocols[Protocol]][]
 const protocolChoices: { id: ProtocolChoice; label: string }[] = [
   { id: 'auto', label: rokuEnabled ? '自动识别 · 小米 / Roku' : '自动识别 · 已发现设备 / 小米' },
   { id: 'tcl', label: 'TCL+ · 局域网遥控' },
@@ -143,6 +160,48 @@ const visibleProtocols = computed(() => {
 const protocolLabel = computed(() => visibleProtocols.value.find(item => item.id === form.protocol)?.label)
 const protocolIndex = computed(() => Math.max(0, visibleProtocols.value.findIndex(item => item.id === form.protocol)))
 const diag = ref<{ title: string; detail: string }[]>([])
+const diagnosticIds = Object.keys(diagnostics) as Diagnostic[]
+const terminalBusy = ref(false)
+const terminalText = ref('')
+const volumeOnly = computed(() => current.value?.protocol === 'dlna')
+const canDiagnose = computed(() => state.value === 'connected' && current.value?.protocol === 'adb' && capabilities.value.diagnostics === true)
+let terminalGeneration = 0
+function resetTerminal() {
+  terminalGeneration++
+  terminalBusy.value = false
+  terminalText.value = ''
+}
+watch(canDiagnose, enabled => {
+  if (!enabled && panel.value === 'terminal') { resetTerminal(); panel.value = undefined }
+})
+async function runDiagnostic(id: Diagnostic) {
+  const device = current.value
+  if (!device || terminalBusy.value || !canDiagnose.value) return
+  const attempt = ++terminalGeneration
+  terminalBusy.value = true
+  terminalText.value = '$ ' + diagnostics[id].command + '\n'
+  try {
+    const result = await gatewayDiagnostic(device, id)
+    if (attempt === terminalGeneration) terminalText.value += result
+  } catch (cause) {
+    if (attempt !== terminalGeneration) return
+    terminalText.value += (cause as Error).message
+    if (!gatewayAccess.token) remote.lostConnection((cause as Error).message)
+  } finally {
+    if (attempt === terminalGeneration) terminalBusy.value = false
+  }
+}
+function navigateTV(key: Key) {
+  if (!supports(key)) return
+  close()
+  changeTab('remote')
+  remote.tap(key)
+}
+function rescueSearch() {
+  close()
+  changeTab('devices')
+  if (!searching.value) startScan()
+}
 
 function supports(key: Key) { return state.value === 'connected' && capabilities.value.keys.includes(key) }
 function changeTab(value: Tab) {
@@ -171,6 +230,7 @@ function open(value: Panel) {
 }
 function close() {
   if (submitting.value) return
+  if (panel.value === 'terminal') resetTerminal()
   if (panel.value === 'gateway') afterAuthorization = undefined
   if (panel.value === 'pair' && state.value === 'pairing') remote.disconnect()
   panel.value = undefined
@@ -211,7 +271,9 @@ function stopScan(note = '搜索已停止。') {
 }
 function addResult(device: Device) {
   if (!rokuEnabled && device.protocol === 'roku') return
-  if (!results.value.some(item => item.id === device.id)) results.value.push(device)
+  const existing = results.value.findIndex(item => item.id === device.id)
+  if (existing < 0) results.value.push(device)
+  else if (device.protocol === 'dlna') results.value[existing] = device
 }
 function startScan() {
   if (searching.value) { stopScan(); return }
@@ -249,6 +311,9 @@ function startScan() {
   }
 }
 async function launch(device: Device, options: ConnectOptions = {}) {
+  if (device.protocol === 'dlna') {
+    device = results.value.find(candidate => candidate.id === device.id && candidate.descriptionUrl) || device
+  }
   if ((browserClient || usesGateway(device.protocol)) && !gatewayAccess.token) {
     afterAuthorization = () => launch(device, options)
     notice.value = ''
@@ -431,7 +496,7 @@ onMounted(async () => {
     if (device && device.protocol !== 'sony' && !usesGateway(device.protocol)) void launch(device, { reconnect: true })
   }
 })
-onHide(() => { remote.cancelInput(); if (searching.value) stopScan() })
+onHide(() => { remote.cancelInput(); resetTerminal(); if (searching.value) stopScan() })
 onUnmounted(() => {
   remote.disconnect()
   stopScan()
@@ -507,6 +572,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
 
             <view class="card quick-card">
               <view class="card-heading"><view><text class="card-title">连接工具</text><text class="muted card-caption">添加设备或检查连接</text></view></view>
+              <button role="button" tabindex="0" class="tool-row" @click="open('rescue')"><view class="tile-icon"><Icon name="remote" /></view><view class="tool-copy"><text class="row-title">遥控器丢了怎么办</text><text class="muted">无遥控器连接、进入设置和授权</text></view><Icon name="arrow" :size="17" /></button>
               <button role="button" tabindex="0" class="tool-row" @click="enterDemo"><view class="tile-icon"><Icon name="play" :size="20" /></view><view class="tool-copy"><text class="row-title">试用遥控器</text><text class="muted">使用演示电视体验按键</text></view><Icon name="arrow" :size="16" /></button>
               <button role="button" tabindex="0" class="tool-row" @click="open('gateway')"><view class="tile-icon"><Icon name="link" :size="20" /></view><view class="tool-copy"><text class="row-title">局域网网关</text><text class="muted">{{ gatewayStatus || '连接 Android TV、三星和 LG' }}</text></view><Icon name="arrow" :size="16" /></button>
               <button role="button" tabindex="0" class="tool-row" @click="open('diagnostics')"><view class="tile-icon"><Icon name="diagnostics" :size="20" /></view><view class="tool-copy"><text class="row-title">网络诊断</text><text class="muted">检查 Wi‑Fi 和局域网权限</text></view><Icon name="arrow" :size="16" /></button>
@@ -527,9 +593,10 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               <view class="remote-heading">
                 <view class="remote-title-block"><text class="card-title">{{ title }}</text>
                   <text class="muted connection"><text class="status-dot" :class="{ 'online': state === 'connected' }" />{{ demo ? '演示模式' : statusLabel }}</text></view>
-                <view class="power-slot"><RemoteKey variant="power" code="power" icon="power" :disabled="!supports('power')" @send="remote.tap" /></view>
+                <view v-if="!volumeOnly" class="power-slot"><RemoteKey variant="power" code="power" icon="power" :disabled="!supports('power')" @send="remote.tap" /></view>
               </view>
-              <view class="dpad">
+              <text v-if="volumeOnly" class="muted">此设备仅支持媒体音量，可能只在投屏时生效。无法操作电视菜单或授权。</text>
+              <view v-else class="dpad">
                 <view v-for="key in (['up', 'left', 'right', 'down'] as const)" :key="key" class="dpad-slot" :class="'dpad-' + key">
                   <RemoteKey variant="direction" repeatable :code="key" :icon="key" :disabled="!supports(key)" @hold="remote.press" @release="remote.clearHold" @send="remote.tap" />
                 </view>
@@ -537,28 +604,28 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
                   <RemoteKey variant="confirm" code="ok" label="OK" :disabled="!supports('ok')" @send="remote.tap" />
                 </view>
               </view>
-              <view class="keys-three nav-keys">
+              <view v-if="!volumeOnly" class="keys-three nav-keys">
                 <RemoteKey code="back" icon="back" label="返回" :disabled="!supports('back')" @send="remote.tap" />
                 <RemoteKey code="home" icon="home" label="主页" :disabled="!supports('home')" @send="remote.tap" />
                 <RemoteKey code="menu" icon="menu" label="菜单" :disabled="!supports('menu')" @send="remote.tap" />
               </view>
-              <view class="rocker-row">
+              <view class="rocker-row" :class="{ 'volume-only': volumeOnly }">
                 <view class="rocker">
                   <RemoteKey variant="rocker" repeatable code="volumeUp" icon="plus" :disabled="!supports('volumeUp')" @hold="remote.press" @release="remote.clearHold" @send="remote.tap" />
                   <text class="rocker-label">音量</text>
                   <RemoteKey variant="rocker" repeatable code="volumeDown" icon="minus" :disabled="!supports('volumeDown')" @hold="remote.press" @release="remote.clearHold" @send="remote.tap" />
                 </view>
-                <view class="rocker-middle">
+                <view v-if="!volumeOnly || supports('mute')" class="rocker-middle">
                   <RemoteKey variant="round" code="mute" icon="mute" :latched="demo ? (demoMuted ? 'on' : 'off') : undefined" :disabled="!supports('mute')" @send="remote.tap" />
                   <text class="rocker-label">静音</text>
                 </view>
-                <view class="rocker">
+                <view v-if="!volumeOnly" class="rocker">
                   <RemoteKey variant="rocker" code="channelUp" icon="up" :disabled="!supports('channelUp')" @send="remote.tap" />
                   <text class="rocker-label">频道</text>
                   <RemoteKey variant="rocker" code="channelDown" icon="down" :disabled="!supports('channelDown')" @send="remote.tap" />
                 </view>
               </view>
-              <view class="keys-three utility-keys">
+              <view v-if="!volumeOnly" class="keys-three utility-keys">
                 <button role="button" tabindex="0" class="utility-key" :disabled="!digits.some(supports)" @click="open('numbers')"><Icon name="grid" :size="18" /><text>数字</text></button>
                 <RemoteKey variant="flat" :code="playKey" :icon="playKey === 'pause' ? 'pause' : 'play'" :label="playKey === 'pause' ? '暂停' : '播放'" :disabled="!supports(playKey)" @send="remote.tap" />
                 <button role="button" tabindex="0" class="utility-key" :disabled="!extraKeys.some(supports)" @click="open('media')"><Icon name="more" :size="18" /><text>更多</text></button>
@@ -578,6 +645,8 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
                 <text v-if="capabilities.volume !== undefined" class="muted">连接时音量 {{ capabilities.volume }}</text>
               </view>
               <view class="detail-actions">
+                <button role="button" tabindex="0" v-if="canDiagnose" class="btn primary" @click="open('terminal')">电视诊断终端</button>
+                <button role="button" tabindex="0" v-if="current && !demo" class="btn subtle" @click="open('rescue')">设置与授权帮助</button>
                 <button role="button" tabindex="0" v-if="current && (state === 'error' || state === 'unsupported' || state === 'disconnected')" class="btn primary" @click="launch(current, { reconnect: true, replaceId: pendingReplacement })">重新连接</button>
                 <button role="button" tabindex="0" v-if="state === 'pairing'" class="btn primary" @click="open('pair')">输入电视验证码</button>
                 <button role="button" tabindex="0" class="btn subtle" @click="changeTab('devices')">切换电视</button>
@@ -598,7 +667,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
             <view class="card settings-card">
               <text class="card-title">关于极简遥控</text>
               <button role="button" tabindex="0" v-for="item in ([['gateway', 'link'], ['diagnostics', 'diagnostics'], ['compatibility', 'devices'], ['privacy', 'shield']] as const)" :key="item[0]" class="tool-row" @click="open(item[0])"><view class="tile-icon"><Icon :name="item[1]" :size="20" /></view><view class="tool-copy"><text class="row-title">{{ formTitles[item[0]] }}</text></view><Icon name="arrow" :size="16" /></button>
-              <text class="muted version">UniRemote 0.5.0</text>
+              <text class="muted version">UniRemote 0.6.0</text>
             </view>
           </view>
         </template>
@@ -615,7 +684,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               <text>电视品牌</text>
               <view class="brand-choices">
                 <button v-for="[brand, profile] in brandChoices" :key="brand" role="button" tabindex="0" class="protocol-choice brand-choice"
-                  :class="{ chosen: brand === form.brand, 'brand-other': brand === 'any' }" :aria-pressed="brand === form.brand"
+                  :class="{ chosen: brand === form.brand }" :aria-pressed="brand === form.brand"
                   :disabled="submitting" @click="selectBrand(brand)">{{ profile.label }}</button>
               </view>
             </view>
@@ -643,10 +712,29 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               <text v-if="brandProfile.hint" class="muted">{{ brandProfile.hint }}</text>
             </view>
             <view v-if="form.protocol === 'sony'" class="field"><text>电视预共享密钥（PSK）</text><input v-model="form.secret" password placeholder="在 BRAVIA 的 IP 控制设置中配置" maxlength="80" /></view>
-            <view v-if="form.protocol === 'adb'" class="field"><text>已授权的 ADB 连接端口</text><input v-model="form.port" type="number" maxlength="5" /></view>
+            <view v-if="form.protocol === 'adb'" class="field"><text>已授权的 ADB 连接端口</text><input v-model="form.port" type="number" maxlength="5" /><text class="muted">需先在电视上授权电脑。填写电脑显示的连接端口，配对端口不能用于遥控。电脑上运行「启动已授权电视工具.cmd」。</text></view>
             <button role="button" tabindex="0" class="btn primary full" :disabled="submitting" @click="submitDevice">{{ submitting ? '正在识别电视…' : '连接电视' }}</button>
           </template>
 
+          <template v-else-if="panel === 'rescue'">
+            <view class="guide-step"><text class="row-title">1 · 先让电视开机联网</text><text class="muted">用机身电源键开机。电视和手机连同一家庭网络。未联网时，可尝试网线或电视支持的 USB 键鼠。iPhone 需允许微信访问本地网络。</text></view>
+            <view class="guide-step"><text class="row-title">2 · 先用普通遥控</text><text class="muted">搜索电视或手动输入 IP。电视已开放遥控且允许连接时，可直接使用方向键。仅支持 DLNA 音量的设备不能进入设置。</text></view>
+            <view class="guide-step"><text class="row-title">3 · 需要调试时再授权</text><text class="muted">用电视设置键或从主页进入设置，查看开发者选项里的无线调试或厂商提供的 ADB 调试。如果电视要求确认，请使用机身按键、USB 键鼠或备用遥控器。只授权自己的电脑，用完关闭调试。</text></view>
+            <button role="button" tabindex="0" v-if="!demo && supports('settings')" class="btn primary full" @click="navigateTV('settings')">打开电视设置</button>
+            <button role="button" tabindex="0" v-if="!demo && supports('home')" class="btn subtle full" @click="navigateTV('home')">从电视主页找设置</button>
+            <template v-if="demo || !supports('home')">
+              <button role="button" tabindex="0" class="btn primary full" @click="rescueSearch">查找可用的电视</button>
+              <button role="button" tabindex="0" class="btn subtle full" @click="manual()">输入电视 IP</button>
+            </template>
+          </template>
+          <template v-else-if="panel === 'terminal' && canDiagnose">
+            <text class="row-title">{{ title }} · {{ current?.ip }}</text>
+            <text class="muted">只读诊断。选择指令查看当前电视的返回值，关闭后清空。完整交互终端请在已授权电脑打开「电视本机终端.cmd」。</text>
+            <view class="diagnostic-choices">
+              <button role="button" tabindex="0" v-for="id in diagnosticIds" :key="id" class="btn subtle" :disabled="terminalBusy" @click="runDiagnostic(id)">{{ diagnostics[id].title }}</button>
+            </view>
+            <text class="terminal-output" role="status" selectable>{{ terminalText || '$ 请选择上方指令' }}{{ terminalBusy ? '读取中…' : '' }}</text>
+          </template>
           <template v-else-if="panel === 'gateway'">
             <text class="muted">在同一家庭网络的 Windows 电脑上解压网关包，双击「启动手机遥控.cmd」。填写窗口显示的地址和一次性授权码。</text>
             <text v-if="ios" class="muted">{{ iosLocalNetworkHint }}</text>
@@ -669,7 +757,8 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
 
           <template v-else-if="panel === 'manage' && selected">
             <text class="muted">{{ selected.name }} · {{ selected.ip }} · {{ protocols[selected.protocol].label }}</text>
-            <button role="button" tabindex="0" class="btn subtle full" @click="manual(selected)">编辑名称和 IP</button>
+            <button role="button" tabindex="0" v-if="selected.protocol !== 'dlna'" class="btn subtle full" @click="manual(selected)">编辑名称和 IP</button>
+            <text v-else class="muted">地址变化时请移除此记录并重新搜索。</text>
             <button role="button" tabindex="0" class="btn subtle full" @click="setDefault">{{ preferences.defaultId === selected.id ? '取消默认设备' : '设为默认设备' }}</button>
             <button role="button" tabindex="0" v-if="selected.protocol === 'android' || hasTvApprovalPrompt(selected.protocol)" class="btn subtle full" @click="rePair">重新配对</button>
             <button role="button" tabindex="0" class="btn danger full" @click="remove">删除设备</button>
@@ -689,6 +778,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
           </template>
 
           <template v-else-if="panel === 'privacy'">
+            <text class="muted">搜索时识别局域网播放设备。保存 DLNA 设备时会保留其本地服务地址。使用电视诊断终端时，仅按你的选择通过电脑网关读取电视信息，结果不会写入本地记录。</text>
             <text class="muted">无需注册和登录。设备地址、名称和偏好存储在本机。网关配对凭据只保存在运行网关的电脑上。电视控制请求只发往你选定的局域网设备或网关。</text>
             <text class="muted">可在设备管理中删除保存的电视。复制诊断日志时会省略完整地址和授权信息。</text>
           </template>

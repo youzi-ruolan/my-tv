@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { descriptionOrigin } from '../../packages/protocol-core/dlna'
 import { deviceId, isLanIP, isProtocol, type Device } from '../../packages/protocol-core'
 
 export type Theme = 'system' | 'light' | 'dark'
@@ -28,9 +29,12 @@ export function migrate(raw: unknown): Preferences {
           !isLanIP(record.ip) || !isProtocol(record.protocol)) continue
       const port = record.protocol === 'adb' && Number.isInteger(record.port) && record.port! > 0 && record.port! <= 65535 ? record.port : undefined
       const id = deviceId(record.ip, record.protocol, port)
+      if (record.protocol === 'dlna' && (typeof record.descriptionUrl !== 'string' ||
+        !descriptionOrigin(record.ip, record.descriptionUrl))) continue
       if (seen.has(id)) continue
       seen.add(id)
       data.devices.push({ ip: record.ip, protocol: record.protocol, name: record.name.slice(0, 40), id, port,
+        ...(record.protocol === 'dlna' ? { descriptionUrl: record.descriptionUrl } : {}),
         model: typeof record.model === 'string' ? record.model.slice(0, 80) : undefined })
     }
   }

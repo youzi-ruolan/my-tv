@@ -4,6 +4,7 @@ import { createHttpAdapter, TvError } from '../../packages/protocol-core/http'
 import { authorizeGateway, gatewayConnect, gatewayDisconnect, gatewayKey, gatewayPair, shouldUseGateway } from '../services/gateway'
 import { http } from '../services/platform'
 import { wechatTcl } from '../services/tcl'
+import { createRenderer } from '../../packages/protocol-core/dlna'
 import { usePreferences } from '../stores/preferences'
 
 type State = 'idle' | 'connecting' | 'pairing' | 'connected' | 'reconnecting' | 'disconnected' | 'unsupported' | 'error'
@@ -104,7 +105,7 @@ export function useRemote() {
         else if (result.capabilities) connected(device, result.capabilities, result.model)
         else throw new TvError('网关未返回设备能力。')
       } else {
-        const adapter = device.protocol === 'tcl'
+        const adapter = device.protocol === 'dlna' ? createRenderer(device, http) : device.protocol === 'tcl'
           ? wechatTcl(device.ip, reason => { if (attempt === generation) lostConnection(reason.message) })
           : createHttpAdapter(device, http, secret)
         active = { send: key => adapter.sendKey(key), close: () => adapter.disconnect() }

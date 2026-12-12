@@ -32,18 +32,32 @@ pnpm test:mp-weixin
 | 电视或系统 | 入口 | 前置条件 |
 | --- | --- | --- |
 | TCL、雷鸟固件（试验性） | 搜索或手动添加 → TCL / 雷鸟 → TCL+ · 局域网遥控 | 电视提供兼容的 TCL+ 服务，小程序可直连。网页需 0.5.0 或更高版本网关 |
-| 小米旧版固件 | 手动添加 → 小米 · 旧版 HTTP | 电视开放 6095 HTTP 服务 |
+| 小米、Redmi | 手动添加 → 小米或 Redmi → 小米 · 旧版 HTTP | 需要兼容的 6095 服务。仅提供 MiLink 的固件不能使用此协议 |
+| 兼容 DLNA 的播放设备 | 微信小程序搜索 → DLNA · 仅音量 | 需广播 MediaRenderer 并提供 RenderingControl 音量读写；支持静音读写时另提供静音键。不能用来操作系统设置 |
 | Roku 设备 | 仅保留协议测试 | [Roku ECP 文档](https://developer.roku.com/dev/docs/external-control-api)明确限制第三方平台发送命令，不能作为公开发布卖点 |
 | TCL / 雷鸟 Android TV 或 Google TV | 手动添加 → TCL 或雷鸟 → 安卓 / Google TV · V2 | 网关在线，电视开放 V2 遥控服务，首次输入电视验证码 |
 | 索尼 BRAVIA | 手动添加 → 索尼 · BRAVIA | 在电视 IP 控制设置中配置 PSK，且机型支持 REST / IRCC |
 | Android TV、Google TV | 搜索或手动添加 → 安卓 / Google TV · V2 | 网关在线，电视具备 Android TV Remote Service V2，首次输入电视验证码 |
 | 三星 Tizen | 手动添加 → 三星 · Tizen | 0.3.0 网关在线，电视开放 8002 遥控服务，首次在电视上允许连接 |
 | LG webOS | 搜索或手动添加 → LG · webOS | 0.4.0 网关在线，电视开放 3001 遥控服务，首次在电视上允许配对 |
-| 创维 Android TV、Google TV | 手动添加 → 创维 → 安卓 / Google TV · V2 | 网关在线，电视开放 Remote Service V2，首次输入电视验证码 |
+| 创维、酷开 Android TV、Google TV | 手动添加 → 创维或酷开 → 安卓 / Google TV · V2 | 网关在线，电视开放 Remote Service V2，首次输入电视验证码。酷开专有协议未实现 |
 | 创维 A7M_EEB 等已授权 ADB 机型 | 手动添加 → 创维 → 已授权 ADB | 电脑端 ADB 已显示为 `device`，网关显式启用 ADB |
-| 海信 Android TV / Google TV | 手动添加 → 海信 → 安卓 / Google TV · V2 | 需网关及 V2 服务。海信 VIDAA 原生协议尚未实现 |
+| 海信、Vidda Android TV / Google TV | 手动添加 → 海信或 Vidda → 安卓 / Google TV · V2 | 需网关及 V2 服务。海信 VIDAA 原生协议尚未实现 |
 
-上表列出代码实现覆盖范围。具体机型和微信客户端的验证状态见 [兼容性与真机清单](docs/compatibility.md) 和 [0.5.0 测试报告](docs/verification-0.5.0.md)。
+上表列出代码实现覆盖范围。具体机型和微信客户端的验证状态见 [兼容性与真机清单](docs/compatibility.md) 和 [0.6.0 测试报告](docs/verification-0.6.0.md)。
+
+## 没有原装遥控器
+
+打开「设备 → 遥控器丢了怎么办」。电视需已开机、可联网且已开放一种支持导航的遥控服务。连接后，在「遥控器 → 设置与授权帮助」按可用能力选择打开设置或回到主页。尚未联网或电视要求首次确认时，可尝试机身按键、网线、电视支持的 USB 鼠标或键盘。具体以电视型号为准。日常遥控无须开启 ADB。
+
+## 已授权 Android 电视的工具
+
+1. 在受信任的 Windows 电脑安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools?hl=zh-cn)，把 adb 加入 PATH。按照 [Android 官方说明](https://developer.android.com/tools/adb?hl=zh-cn)完成配对、连接和电视端确认。用 `adb devices -l` 确认对应的局域网 IP 和连接端口显示为 `device`。仅显示 mDNS 名称时需在电脑上建立明确的 IP 与端口连接。
+2. 先关闭普通网关，再运行 0.6.0 Windows 包中的「启动已授权电视工具.cmd」并确认。仅限可信家庭网络，网关使用局域网 HTTP。授权该网关的客户端可操作这台电脑已授权且地址匹配的电视。停止网关可结束此模式。
+3. 小程序重新授权网关。在手动添加里选择「已授权 ADB」，填写上一步的 IP 和连接端口。打开「遥控器 → 电视诊断终端」，按需读取型号、系统版本、CPU 架构、屏幕尺寸、存储空间和运行时间。退出面板后不保留输出。
+4. 需要使用 ADB shell 时，在电脑运行「电视本机终端.cmd」，选择已授权设备并核对地址，输入 YES 确认。输入 `exit` 退出。该终端只在本机使用，使用后请关闭电视调试。Windows 包不附带 adb。
+
+Android 电视的 shell 依赖厂商提供的命令、权限和运行环境。GitHub 上的电脑程序应在相应的电脑环境运行。请先审查项目及其恢复方法，本项目不会自动下载脚本、停用系统服务或更改桌面。
 
 ## 局域网网关
 

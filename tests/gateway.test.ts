@@ -27,6 +27,38 @@ it('enforces one-time enrollment, origin checks and revocation', async () => {
   expect((await gateway.app.inject({ method: 'GET', url: '/api/devices', headers: auth })).statusCode).toBe(401)
 })
 
+it('requires explicit ADB opt-in, a preauthorized exact TV and a fixed diagnostic ID', async () => {
+  const payload = { ip: '192.168.1.20', port: 42222, protocol: 'adb' }
+  const url = '/api/devices/probe'
+  const id = encodeURIComponent('adb:192.168.1.20:42222')
+  const path = '/api/devices/' + id
+  let headers = await enroll()
+  expect((await gateway.app.inject({ method: 'POST', url, headers, payload })).statusCode).toBe(422)
+  await gateway.app.close()
+  const runner = vi.fn<(args: string[]) => Promise<string>>()
+    .mockResolvedValueOnce('192.168.1.20:42222 unauthorized\n192.168.1.21:42222 device transport_id:2')
+    .mockResolvedValueOnce('192.168.1.20:42222 device product:test transport_id:7')
+    .mockResolvedValue('TV-Test\r\n')
+  gateway = await createGateway({ authCode: 'A123ABCD', adb: true, adbRunner: runner })
+  headers = await enroll()
+  const post = (url: string, payload: object) => gateway.app.inject({ method: 'POST', url, headers, payload })
+  expect((await post(url, payload)).statusCode).toBe(401)
+  expect((await post(url, payload)).json().capabilities.diagnostics).toBe(true)
+  for (const action of ['__proto__', 'constructor', 'arbitrary', 'model; extra']) {
+    expect((await post(path + '/diagnostic', { action })).statusCode).toBe(422)
+  }
+  expect((await post(path + '/diagnostic', { action: 'model', extra: true })).statusCode).toBe(422)
+  expect(runner).toHaveBeenCalledTimes(2)
+  for (const action of ['model', 'version', 'cpu', 'screen', 'storage', 'uptime']) {
+    expect((await post(path + '/diagnostic', { action })).json()).toEqual({ output: 'TV-Test' })
+  }
+  expect(runner.mock.calls[2][0]).toEqual(['-t', '7', 'shell', 'getprop', 'ro.product.model'])
+  expect((await post(path + '/keys', { key: 'settings' })).statusCode).toBe(200)
+  expect(runner).toHaveBeenLastCalledWith(['-t', '7', 'shell', 'input', 'keyevent', '176'])
+  await post(path + '/disconnect', {})
+  expect((await post(path + '/diagnostic', { action: 'cpu' })).statusCode).toBe(502)
+})
+
 it('rejects public targets and routes keypresses only after device connection', async () => {
   const headers = await enroll()
   const id = encodeURIComponent('roku:192.168.1.20:8060')

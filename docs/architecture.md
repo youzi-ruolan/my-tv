@@ -20,9 +20,14 @@
 | 协议探测并建立控制会话 | POST /api/devices/probe，输入 ip、protocol、可选 port 或 secret |
 | 提交电视验证码 | POST /api/devices/:id/pair，输入 code |
 | 发送按键 | POST /api/devices/:id/keys，输入 key |
+| 读取一项电视信息 | POST /api/devices/:id/diagnostic，输入预定义 action，仅限本会话已连接且预授权的 ADB 设备 |
 | 遥控能力 | GET /api/devices/:id/capabilities |
 | 断开、清除 V2 网关凭据 | POST /api/devices/:id/disconnect、POST /api/devices/:id/forget |
 | 撤销当前网关会话 | POST /api/auth/revoke |
 | WebSocket 按键 | GET /ws，发送 JSON {id, key}，返回发送状态 |
+
+诊断请求只接受固定枚举。程序内置六组只读参数，不接收客户端提供的可执行文件、命令行或可变参数。Windows 交互终端是独立脚本，不提供网络端点。
+
+微信端通过 SSDP 搜索 DLNA MediaRenderer。取得设备与服务描述后，按 [RenderingControl 规范](https://openconnectivity.org/wp-content/uploads/2015/11/UPnP-av-RenderingControl-v3-Service-20101231.pdf) 读取当前媒体音量，按步长做相对调整。该协议不提供系统遥控或 ADB 授权。
 
 协议依据见 [Roku ECP](https://developer.roku.com/dev/docs/external-control-api)、[Sony IRCC-IP](https://pro-bravia.sony.net/remote-display-control/ircc-ip/)、[小米 6095 实机记录](https://github.com/spocky/mireco)、[Android TV Remote V2 开源参考实现](https://github.com/tronikos/androidtvremote2) 及 [Android ADB 文档](https://developer.android.com/tools/adb)。

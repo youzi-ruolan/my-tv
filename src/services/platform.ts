@@ -1,6 +1,7 @@
 import { deviceId, isLanIP, protocols, type Device } from '../../packages/protocol-core'
 import { ssdpProtocol, ssdpQuery, ssdpQueries } from '../../packages/protocol-core/ssdp'
 import { isTclAdvertisement, tclDiscoveryPort, tclDiscoveryQuery } from '../../packages/protocol-core/tcl'
+import { rendererReply, rendererSearch } from '../../packages/protocol-core/dlna'
 import { TvError, type Http } from '../../packages/protocol-core/http'
 
 export const iosLocalNetworkHint = 'iPhone：打开「设置 → 隐私与安全性 → 本地网络」，允许微信访问，然后回到小程序。'
@@ -103,10 +104,13 @@ export function discover(
         const protocol = ssdpProtocol(data)
         if (!stopped && isLanIP(ip) && protocol) {
           found({ id: deviceId(ip, protocol), ip, protocol, name: protocols[protocol].label })
+        } else if (!stopped) {
+          const renderer = rendererReply(ip, data)
+          if (renderer) found(renderer)
         }
       })
       socket.bind()
-      for (const target of ssdpQueries) socket.send({ address: '239.255.255.250', port: 1900, message: ssdpQuery(target) })
+      for (const target of [...ssdpQueries, rendererSearch]) socket.send({ address: '239.255.255.250', port: 1900, message: ssdpQuery(target) })
     } catch { socket?.close(); socket = undefined }
     // Some TVs reply to 6537 instead of the source port. Keep SSDP independent.
     try {
