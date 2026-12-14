@@ -28,7 +28,7 @@ type Panel = 'manual' | 'gateway' | 'pair' | 'diagnostics' | 'numbers' | 'manage
 
 const preferences = usePreferences()
 const remote = useRemote()
-const { state, demo, current, pendingReplacement, capabilities, duration, message, demoVolume, demoMuted, demoPower } = remote
+const { state, demo, current, viaGateway, pendingReplacement, capabilities, duration, message, demoVolume, demoMuted, demoPower } = remote
 const tab = ref<Tab>('devices')
 const panel = ref<Panel>()
 const network = ref<{ network: string; ip?: string }>({ network: 'unknown' })
@@ -177,6 +177,10 @@ const diagnosticIds = Object.keys(diagnostics) as Diagnostic[]
 const terminalBusy = ref(false)
 const terminalText = ref('')
 const volumeOnly = computed(() => current.value?.protocol === 'dlna')
+const isMi = computed(() => current.value?.protocol === 'mitv')
+const mediaOption = computed(() => isMi.value ? [...results.value, ...saved.value].find(item =>
+  item.protocol === 'dlna' && item.ip === current.value?.ip) : undefined)
+const otherOptions = computed(() => alternatives.value.filter(item => !volumeOnly.value || item.protocol !== 'mitv'))
 const canDiagnose = computed(() => state.value === 'connected' && current.value?.protocol === 'adb' && capabilities.value.diagnostics === true)
 let terminalGeneration = 0
 function resetTerminal() {
@@ -334,11 +338,16 @@ function startScan() {
     }).finally(() => { gatewayDone = true; finish() })
   }
 }
+function tryMi(device: Device) {
+  const ip = device.ip
+  const id = deviceId(ip, 'mitv')
+  return launch(saved.value.find(item => item.id === id) || { id, ip, protocol: 'mitv', name: '小米 / Redmi 电视' })
+}
 async function launch(device: Device, options: ConnectOptions = {}) {
   if (device.protocol === 'dlna') {
     device = results.value.find(candidate => candidate.id === device.id && candidate.descriptionUrl) || device
   }
-  if ((browserClient || usesGateway(device.protocol)) && !gatewayAccess.token) {
+  if ((browserClient || options.viaGateway || usesGateway(device.protocol)) && !gatewayAccess.token) {
     afterAuthorization = () => launch(device, options)
     notice.value = ''
     open('gateway', device)
@@ -597,7 +606,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               <text v-if="found.length" class="result-title">附近设备</text>
               <view v-for="device in found" :key="device.id" class="device-row">
                 <button role="button" tabindex="0" class="device-action" @click="launch(device)"><view class="tile-icon"><Icon name="devices" /></view><view class="device-copy"><text class="row-title">{{ device.name }}</text><text class="muted">{{ device.protocol === 'dlna' ? '媒体音量' : protocols[device.protocol].label }} · {{ device.ip }}</text></view><Icon name="arrow" :size="17" /></button>
-                <button role="button" tabindex="0" v-if="device.protocol === 'dlna'" class="text-button" @click="tryAnotherMethod(device)">按品牌连接</button>
+                <button role="button" tabindex="0" v-if="device.protocol === 'dlna'" class="text-button" @click="tryMi(device)">试连小米遥控</button>
               </view>
               <view v-if="searching || scanNote || gatewayFound" class="scan-status">
                 <text v-if="searching" class="muted">正在查找同一局域网中的电视…</text>
@@ -634,7 +643,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               <view v-if="current && failed" class="guide-step">
                 <text class="muted">{{ protocols[current.protocol].label }} · {{ current.ip }}</text>
                 <text role="alert" class="row-title">{{ message }}</text>
-                <button role="button" tabindex="0" class="btn primary full" @click="launch(current, { reconnect: true, replaceId: pendingReplacement })">重新连接</button>
+                <button role="button" tabindex="0" class="btn primary full" @click="launch(current, { reconnect: true, replaceId: pendingReplacement, viaGateway })">{{ volumeOnly ? '重连媒体音量' : '重新连接' }}</button>
               </view>
               <template v-if="!failed">
               <text v-if="volumeOnly" class="muted">当前连接仅支持媒体音量，可能只在投屏时生效。无法操作电视菜单或授权。</text>
@@ -679,8 +688,18 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               </template>
               <view v-if="current && (failed || (volumeOnly && state === 'connected'))" class="guide-step">
                 <text class="row-title">尝试其他遥控方式</text>
-                <text class="muted">{{ alternatives.length ? '同一地址还有以下免 ADB 方式，请确认是你的电视。' : '已填好电视 IP。选择品牌后可尝试普通遥控，无需先开 ADB。' }}</text>
-                <button role="button" tabindex="0" v-for="item in alternatives" :key="item.id" class="btn subtle full" @click="launch(item)">{{ protocols[item.protocol].label }}{{ usesGateway(item.protocol) ? ' · 需网关' : '' }}</button>
+                <template v-if="volumeOnly">
+                  <text class="muted">如果这是小米或 Redmi 电视，可用当前 IP 检查是否支持方向、确认、返回等按键，无需 ADB。</text>
+                  <button role="button" tabindex="0" class="btn primary full" @click="tryMi(current)">试连小米 / Redmi 遥控</button>
+                  <button role="button" tabindex="0" v-if="failed" class="btn subtle full" @click="rescueSearch">重新搜索设备地址</button>
+                </template>
+                <template v-if="isMi && !browserClient">
+                  <text class="muted">仅开放投屏或 MiLink 的电视可能不支持 6095 遥控。电脑网关可帮助排查手机直连问题，无法开启电视未提供的服务。</text>
+                  <button role="button" tabindex="0" class="btn subtle full" @click="launch(current, { viaGateway: !viaGateway, replaceId: pendingReplacement })">{{ viaGateway ? '改用手机直连' : '通过电脑网关试连小米' }}</button>
+                  <button role="button" tabindex="0" v-if="mediaOption" class="btn subtle full" @click="launch(mediaOption)">仅控制媒体音量</button>
+                </template>
+                <text v-if="otherOptions.length" class="muted">同一地址还有以下免 ADB 方式，请确认是你的电视。</text>
+                <button role="button" tabindex="0" v-for="item in otherOptions" :key="item.id" class="btn subtle full" @click="launch(item)">{{ protocols[item.protocol].label }}{{ usesGateway(item.protocol) ? ' · 需网关' : '' }}</button>
                 <button role="button" tabindex="0" class="btn subtle full" @click="tryAnotherMethod(current)">按品牌连接</button>
               </view>
             </view>
@@ -690,7 +709,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
                 <Icon name="devices" :size="40" /><text>{{ demoPower ? '模拟屏幕' : '模拟关机' }}</text><text>{{ demoMuted ? '静音' : '音量 ' + demoVolume }}</text>
               </view>
               <view v-else-if="current" class="detail-list">
-                <text>{{ protocols[current.protocol].label }}</text><text class="muted">{{ current.ip }} · {{ protocols[current.protocol].mode }}</text>
+                <text>{{ protocols[current.protocol].label }}</text><text class="muted">{{ current.ip }} · {{ isMi && viaGateway ? '电脑网关' : protocols[current.protocol].mode }}</text>
                 <text v-if="capabilities.volume !== undefined" class="muted">连接时音量 {{ capabilities.volume }}</text>
               </view>
               <view class="detail-actions">
@@ -719,7 +738,7 @@ watch(() => preferences.$state, () => preferences.persist(), { deep: true })
               <!-- #ifdef MP-WEIXIN -->
               <button class="tool-row" open-type="share"><view class="tile-icon"><Icon name="share" :size="20" /></view><view class="tool-copy"><text class="row-title">分享给朋友</text><text class="muted">只分享小程序，不包含设备和配对信息</text></view><Icon name="arrow" :size="16" /></button>
               <!-- #endif -->
-              <text class="muted version">UniRemote 0.6.2</text>
+              <text class="muted version">UniRemote 0.6.3</text>
             </view>
           </view>
         </template>

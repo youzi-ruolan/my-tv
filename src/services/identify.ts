@@ -2,6 +2,7 @@ import { isLanIP, isProtocol, rokuEnabled, usesGateway, type Device } from '../.
 import { identifyDirectProtocol, TvError } from '../../packages/protocol-core/http'
 import { gatewayAccess, gatewayDiscover, identifyThroughGateway, shouldUseGateway } from './gateway'
 import { http } from './platform'
+import { miTransport } from './mitv'
 
 // Prefer remote control over media-only entries without sending any extra packets.
 function priority(device: Device) {
@@ -36,6 +37,7 @@ export async function identifyManualTV(
   }
   const known = match(knownDevices)
   if (known) return known
+  if (!rokuEnabled && !brand) return identifyDirectProtocol(ip, miTransport(ip, () => true))
 
   const viaGateway = shouldUseGateway({ ip, protocol: 'roku', id: '', name: '' })
   try {

@@ -3,12 +3,14 @@ import { allKeys, keyLabels, type Capabilities, type Device, type Key } from '..
 import { createHttpAdapter, TvError } from '../../packages/protocol-core/http'
 import { authorizeGateway, gatewayConnect, gatewayDisconnect, gatewayKey, gatewayPair, shouldUseGateway } from '../services/gateway'
 import { http } from '../services/platform'
+import { miTransport } from '../services/mitv'
 import { wechatTcl } from '../services/tcl'
 import { createRenderer } from '../../packages/protocol-core/dlna'
 import { usePreferences } from '../stores/preferences'
 
 type State = 'idle' | 'connecting' | 'pairing' | 'connected' | 'reconnecting' | 'disconnected' | 'unsupported' | 'error'
 export interface ConnectOptions {
+  viaGateway?: boolean
   secret?: string
   reconnect?: boolean
   replaceId?: string
@@ -20,6 +22,7 @@ export function useRemote() {
   const current = ref<Device>()
   const pendingReplacement = ref<string>()
   const demo = ref(false)
+  const viaGateway = ref(false)
   const capabilities = ref<Capabilities>({ keys: [] })
   const message = ref('')
   const duration = ref<number>()
@@ -60,15 +63,18 @@ export function useRemote() {
     current.value = undefined
     pendingReplacement.value = undefined
     demo.value = false
+    viaGateway.value = false
     state.value = 'disconnected'
     capabilities.value = { keys: [] }
     message.value = ''
   }
   function lostConnection(reason: string) {
     const device = current.value
+    const wasGateway = viaGateway.value
     const replacement = pendingReplacement.value
     disconnect()
     current.value = device
+    viaGateway.value = wasGateway
     pendingReplacement.value = replacement
     message.value = reason
   }
@@ -80,7 +86,7 @@ export function useRemote() {
     preferences.save(current.value, pendingReplacement.value)
     pendingReplacement.value = undefined
   }
-  async function connect(device: Device, { secret = '', reconnect = false, replaceId }: ConnectOptions = {}) {
+  async function connect(device: Device, { secret = '', reconnect = false, replaceId, viaGateway: relay = false }: ConnectOptions = {}) {
     disconnect()
     const attempt = generation
     current.value = device
@@ -89,7 +95,8 @@ export function useRemote() {
     duration.value = undefined
     const started = Date.now()
     try {
-      if (shouldUseGateway(device)) {
+      viaGateway.value = shouldUseGateway(device) || (relay && device.protocol === 'mitv')
+      if (viaGateway.value) {
         const result = await sequenceGateway(async () => {
           if (attempt !== generation) return
           const connection = await gatewayConnect(device, secret)
@@ -107,7 +114,7 @@ export function useRemote() {
       } else {
         const adapter = device.protocol === 'dlna' ? createRenderer(device, http) : device.protocol === 'tcl'
           ? wechatTcl(device.ip, reason => { if (attempt === generation) lostConnection(reason.message) })
-          : createHttpAdapter(device, http, secret)
+          : createHttpAdapter(device, device.protocol === 'mitv' ? miTransport(device.ip, () => attempt === generation) : http, secret)
         active = { send: key => adapter.sendKey(key), close: () => adapter.disconnect() }
         const result = await adapter.connect()
         if (attempt !== generation) { adapter.disconnect(); return }
@@ -216,6 +223,6 @@ export function useRemote() {
     if (suppressed) return
     void send(key)
   }
-  return { state, current, pendingReplacement, demo, capabilities, message, duration, demoVolume, demoMuted, demoPower,
+  return { state, current, pendingReplacement, viaGateway, demo, capabilities, message, duration, demoVolume, demoMuted, demoPower,
     canSend, connect, disconnect, lostConnection, pair, startDemo, press, clearHold, cancelInput, tap, authorizeGateway }
 }

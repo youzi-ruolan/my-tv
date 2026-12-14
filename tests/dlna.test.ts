@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { createRenderer, rendererReply } from '../packages/protocol-core/dlna'
-import type { Http } from '../packages/protocol-core/http'
+import { TvError, type Http } from '../packages/protocol-core/http'
 import { migrate } from '../src/stores/preferences'
 
 const ip = '192.168.1.15'
@@ -16,6 +16,18 @@ const spec = ['SetVolume', 'GetVolume', 'SetMute', 'GetMute'].map(name => '<acti
   '<stateVariable><name>Volume</name><minimum>0</minimum><maximum>50</maximum><step>2</step></stateVariable>'
 const ok = (text: string) => ({ status: 200, text })
 const current = (n: string) => ok('<u:GetVolumeResponse><CurrentVolume>' + n + '</CurrentVolume></u:GetVolumeResponse>')
+
+it('recovers a transient read but never duplicates a DLNA volume write', async () => {
+  const timeout = new TvError('timeout', 'network')
+  const request = vi.fn<Http>().mockResolvedValueOnce(ok(description())).mockResolvedValueOnce(ok(spec))
+    .mockResolvedValueOnce(current('18')).mockRejectedValueOnce(timeout).mockResolvedValueOnce(current('20'))
+    .mockRejectedValueOnce(timeout)
+  const adapter = createRenderer(tv, request)
+  await adapter.connect()
+  await expect(adapter.sendKey('volumeUp')).rejects.toBe(timeout)
+  expect(request.mock.calls[5][1]?.body).toContain('<DesiredVolume>22</DesiredVolume>')
+  expect(request).toHaveBeenCalledTimes(6)
+})
 
 it('only accepts renderer locations at the sender IP and restores valid records', async () => {
   expect(tv.protocol).toBe('dlna')

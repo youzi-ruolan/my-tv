@@ -15,6 +15,10 @@ const requests = []
 const urls = []
 let tcp
 let ssdp
+let miFailure = ''
+const miPackets = []
+const relay = 'http://192.168.1.30:5383'
+const relayCalls = []
 const wx = {
   createUDPSocket() {
     return {
@@ -34,10 +38,19 @@ const wx = {
       onError(callback) { this.error = callback },
       connect({ address, port }) {
         assert.equal(address, ip)
-        assert.equal(port, 6553)
+        this.mi = port === 6095
+        if (!this.mi) assert.equal(port, 6553)
         this.connected()
       },
       write(packet) {
+        if (this.mi) {
+          miPackets.push(packet.split('\r\n')[0])
+          const body = packet.includes('getVolum') ? '{"status":0,"data":{"volum":19}}' : '{"status":0}'
+          for (const part of ['HTTP/1.0 200 OK\r\nContent-Length: ' + body.length + '\r\n\r\n', body]) {
+            this.received({ message: Uint8Array.from(Buffer.from(part)).buffer })
+          }
+          return
+        }
         const bytes = Buffer.from(packet)
         assert.equal(bytes.readUInt32BE(), bytes.length - 4)
         if (!this.ready) {
@@ -57,8 +70,15 @@ const wx = {
     }
     return tcp
   },
-  request({ url, data, method, header, success }) {
+  request({ url, data, method, header, success, fail }) {
     urls.push(url)
+    if (miFailure && url.includes(':6095')) return fail({ errMsg: miFailure })
+    if (url.startsWith(relay + '/api/devices/')) {
+      assert.equal(header.Authorization, 'Bearer ' + 'c'.repeat(64))
+      relayCalls.push([url.slice(relay.length), data])
+      const result = url.endsWith('/probe') ? { status: 'connected', capabilities: { keys: ['ok'] } } : { status: 'sent' }
+      return success({ statusCode: 200, data: result, errMsg: 'request:ok' })
+    }
     assert.ok(url.startsWith('http://' + ip), 'Unexpected gateway or external request')
     let body = ''
     if (url.endsWith('/tv.xml')) {
@@ -161,6 +181,40 @@ for (const key of ['home', 'volumeUp', 'volumeDown', 'mute']) {
 assert.deepEqual(requests, ['<DesiredVolume>20', '<DesiredVolume>18', '<DesiredMute>1'])
 process.stdout.write('DLNA: simulated wx discovery, 3 media keys OK, Home blocked\n')
 remote.disconnect()
+const xiaomi = { protocol: 'mitv', ip: renderer.ip, name: '小米', id: vendor.deviceId(renderer.ip, 'mitv') }
+miFailure = 'request:fail url not in domain list'
+await remote.connect(xiaomi)
+assert.equal(remote.canSend.value, false)
+assert.equal(miPackets.length, 0)
+miFailure = 'request:fail Error Domain=NSURLErrorDomain Code=-1001'
+await remote.connect(xiaomi)
+assert.equal(remote.canSend.value, true, remote.message.value)
+for (const key of ['up', 'ok', 'back', 'home']) {
+  remote.tap(key)
+  await setImmediate()
+}
+assert.deepEqual(miPackets, ['GET /general?action=getVolum HTTP/1.0',
+  ...['up', 'enter', 'back', 'home'].map(key => 'GET /controller?action=keyevent&keycode=' + key + ' HTTP/1.0')])
+assert.match(readFileSync(resolve(root, 'pages/index/index.wxml'), 'utf8'), /试连小米 \/ Redmi 遥控/)
+process.stdout.write('Xiaomi: blocked address stops; simulated iOS timeout, same-IP TCP recovery and four keys OK\n')
+remote.disconnect()
+miFailure = ''
+const { gatewayAccess } = load(resolve(root, 'services/gateway.js'))
+gatewayAccess.address = relay
+gatewayAccess.token = 'c'.repeat(64)
+await remote.connect(xiaomi, { viaGateway: true })
+assert.equal(remote.canSend.value, true, remote.message.value)
+remote.tap('ok')
+await setImmediate()
+assert.equal(relayCalls.length, 2)
+assert.equal(relayCalls[0][1].ip, ip)
+assert.equal(relayCalls[0][1].protocol, 'mitv')
+assert.equal(relayCalls[1][0], '/api/devices/' + encodeURIComponent(xiaomi.id) + '/keys')
+assert.equal(relayCalls[1][1].key, 'ok')
+remote.disconnect()
+await setImmediate()
+gatewayAccess.token = gatewayAccess.address = ''
+process.stdout.write('Xiaomi: explicit authorized gateway connection and OK key confirmed\n')
 
 // Verify uni-app actually registered both callbacks on the native page, not only in Vue.
 let vuePage

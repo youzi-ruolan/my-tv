@@ -40,9 +40,14 @@ export function createRenderer(device: Device, request: Http): TVAdapter {
   let min = 0
   let max = 100
   let closed = false
-  async function read(url: string, options?: Parameters<Http>[1]) {
+  async function read(url: string, options?: Parameters<Http>[1], readOnly = true) {
     if (closed) throw new TvError('音量控制已断开。', 'network')
-    const response = await request(url, options)
+    const response = await request(url, options).catch(async error => {
+      if (!readOnly || closed || !(error instanceof TvError) || error.code !== 'network') throw error
+      await new Promise(resolve => setTimeout(resolve, 180))
+      if (closed) throw error
+      return request(url, options)
+    })
     if (closed) throw new TvError('音量控制已断开。', 'network')
     if (response.status === 401 || response.status === 403) throw new TvError('电视未授权媒体控制。', 'auth')
     if (response.status !== 200 || response.text.length > 131072 || /<!DOCTYPE|<(?:\w+:)?Fault\b/i.test(response.text)) {
@@ -55,7 +60,7 @@ export function createRenderer(device: Device, request: Http): TVAdapter {
       name + ' xmlns:u="' + service + '"><InstanceID>0</InstanceID><Channel>Master</Channel>' + desired + '</u:' + name + '></s:Body></s:Envelope>'
     const xml = await read(control, { method: 'POST', body, headers: {
       'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: '"' + service + '#' + name + '"',
-    } })
+    } }, name === 'GetVolume' || name === 'GetMute')
     if (!new RegExp('<(?:\\w+:)?' + name + 'Response\\b').test(xml)) throw unsupported()
     return xml
   }

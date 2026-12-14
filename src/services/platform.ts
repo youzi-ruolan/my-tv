@@ -16,12 +16,17 @@ export function isIOS() {
 
 export function lanRequestError(reason: string, fallback: string) {
   const cause = (reason || '').toLowerCase()
-  if (/permission|authorize|denied|prohibit|operation not permitted/.test(cause)) {
+  if (/permission|authorize|denied|prohibit|operation not permitted|local network (?:is )?disallowed/.test(cause)) {
     return new TvError(isIOS() ? iosLocalNetworkHint : '请允许微信访问局域网，再重试。', 'auth')
   }
-  if (/domain|url not in/.test(cause)) {
-    return new TvError('微信拒绝了这个局域网地址。请确认手机和设备在同一 Wi-Fi，并使用局域网 IPv4。', 'auth')
+  // iOS includes "NSURLErrorDomain" even for timeouts and broken connections.
+  if (/not in (?:the )?(?:legal )?domain list|domain (?:is )?not (?:allowed|configured)|不在合法域名/.test(cause)) {
+    return new TvError('微信未允许访问该地址。请检查手机和电视是否在同一局域网、访客网络是否隔离设备。' +
+      (isIOS() ? ' ' + iosLocalNetworkHint : ''), 'auth')
   }
+  if (/timed? ?out|code=-1001\b/.test(cause)) return new TvError('连接超时。' + fallback, 'network')
+  if (/refused|code=-1004\b/.test(cause)) return new TvError('无法连接该服务。请确认设备地址及对应服务已开启。', 'network')
+  if (/connection (?:reset|lost)|code=-1005\b/.test(cause)) return new TvError('局域网连接中断，请重新连接。', 'network')
   return new TvError(fallback + (isIOS() ? ' ' + iosLocalNetworkHint : ''), 'network')
 }
 
